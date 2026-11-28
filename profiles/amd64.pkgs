@@ -1,0 +1,97 @@
+# amd64 (trixie) — derivada da branch main
+sudo
+locales
+nano
+less
+curl
+ca-certificates
+iproute2
+iputils-ping
+pciutils
+usbutils
+lshw
+dmidecode
+network-manager
+wpasupplicant
+
+# Base grafica, audio e gerenciador de sessao
+xorg
+xinit
+x11-xserver-utils
+dbus-x11
+lightdm
+lightdm-gtk-greeter
+pipewire-audio
+wireplumber
+gvfs
+xdg-user-dirs
+fonts-dejavu-core
+fonts-noto-color-emoji
+arc-theme
+papirus-icon-theme
+
+# Perfil 1: Completo 64-bit (Cinnamon)
+cinnamon-core
+nemo
+gnome-terminal
+gnome-system-monitor
+network-manager-gnome
+pavucontrol
+lxpolkit
+
+# Perfil 2: Intermediario / Fallback 64-bit (XFCE + Whisker)
+xfce4
+xfce4-whiskermenu-plugin
+xfce4-terminal
+thunar
+xfce4-power-manager
+xfce4-pulseaudio-plugin
+
+# Utilitarios leves do dia a dia
+file-roller
+unzip
+p7zip-full
+ristretto
+atril
+celluloid
+firmware-b43-installer
+zram-tools
+
+# Microcodes de CPU (Intel e AMD)
+intel-microcode
+amd64-microcode
+
+# Firmwares gerais de chipset, armazenamento, USB e kernel
+firmware-linux
+firmware-linux-free
+firmware-linux-nonfree
+firmware-misc-nonfree
+
+# Placas graficas (Intel, AMD, Nvidia open-source e GPUs legadas)
+firmware-amd-graphics
+xserver-xorg-video-all
+xserver-xorg-input-all
+mesa-vulkan-drivers
+mesa-va-drivers
+i965-va-driver
+intel-media-va-driver
+
+# Placas de rede Wi-Fi, Ethernet e Bluetooth
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-brcm80211
+firmware-b43-installer
+firmware-libertas
+firmware-zd1211
+firmware-ti-connectivity
+firmware-bnx2
+firmware-bnx2x
+firmware-qlogic
+bluez-firmware
+
+# Audio
+firmware-sof-signed
+alsa-ucm-conf
+alsa-utils
+

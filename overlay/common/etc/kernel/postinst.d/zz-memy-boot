@@ -1,0 +1,26 @@
+#!/bin/sh
+# Copia o kernel e o initrd recém-instalados para a partição /boot compartilhada
+# (montada em /boot/memy), que é de onde o extlinux realmente boota.
+# Chamado pelo dpkg com: $1 = versão do kernel.
+# ATENÇÃO: as regras de nome abaixo são as mesmas de make-disk.sh. Mude nos dois.
+set -e
+
+VER="$1"
+[ -n "$VER" ] || exit 0
+PROFILE="$(cat /etc/memy-profile 2>/dev/null)" || exit 0
+BOOT=/boot/memy
+
+mountpoint -q "$BOOT" 2>/dev/null || exit 0   # na imagem em construção, o make-disk.sh faz a cópia
+
+case "$PROFILE:$VER" in
+    i686:*-686-pae) K=vmlinuz-pae;   I=initrd-pae.img ;;
+    i686:*-686)     K=vmlinuz-nopae; I=initrd-nopae.img ;;
+    *)              K=vmlinuz;       I=initrd.img ;;
+esac
+
+DEST="$BOOT/$PROFILE"
+mkdir -p "$DEST"
+[ -f "/boot/vmlinuz-$VER" ] && cp "/boot/vmlinuz-$VER" "$DEST/$K.new" && mv -f "$DEST/$K.new" "$DEST/$K"
+[ -f "/boot/initrd.img-$VER" ] && cp "/boot/initrd.img-$VER" "$DEST/$I.new" && mv -f "$DEST/$I.new" "$DEST/$I"
+sync
+exit 0

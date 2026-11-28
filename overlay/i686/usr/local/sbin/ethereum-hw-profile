@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+
+MEM_KB=$(awk '/MemTotal:/ {print $2}' /proc/meminfo)
+MEM_MB=$((MEM_KB / 1024))
+CPU_CORES=$(nproc 2>/dev/null || echo 1)
+GPU_INFO=$(lspci -nn 2>/dev/null | grep -iE 'vga|3d|display' || echo "Nenhuma GPU PCI")
+
+HAS_DRM=0
+if ls /dev/dri/card* >/dev/null 2>&1; then
+    HAS_DRM=1
+fi
+
+PROFILE="xfce"
+REASON="Edicao 32-bit (i386) - Perfil leve XFCE"
+
+mkdir -p /etc/lightdm/lightdm.conf.d
+if id -u user >/dev/null 2>&1; then
+    cat > /etc/lightdm/lightdm.conf.d/50-ethereum-session.conf << CONF
+[Seat:*]
+autologin-user=user
+autologin-user-timeout=0
+user-session=$PROFILE
+greeter-session=lightdm-gtk-greeter
+CONF
+else
+    cat > /etc/lightdm/lightdm.conf.d/50-ethereum-session.conf << CONF
+[Seat:*]
+user-session=$PROFILE
+greeter-session=lightdm-gtk-greeter
+CONF
+fi
+
+cat > /run/ethereum-hw-profile.env << ENV
+ETHEREUM_PROFILE="$PROFILE"
+ETHEREUM_SESSION="$PROFILE"
+ETHEREUM_MEM_MB="$MEM_MB"
+ETHEREUM_CPU_CORES="$CPU_CORES"
+ETHEREUM_HAS_DRM="$HAS_DRM"
+ETHEREUM_REASON="$REASON"
+ETHEREUM_GPU="$GPU_INFO"
+ENV
+
+echo "ETHEREUM HW Profile (32-bit): profile=$PROFILE mem=${MEM_MB}MB drm=$HAS_DRM ($REASON)"
