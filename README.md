@@ -44,6 +44,19 @@ Confirme cuidadosamente o destino antes de usar essa forma.
 Os rootfs ficam em `build/`. Pacotes que não existem na release são pulados e listados em
 `build/missing-<perfil>.txt`. **Leia esses arquivos.**
 
+### Aplicativos
+
+O perfil `amd64` inclui Firefox ESR, Thunderbird, LibreOffice, GIMP, calendário e calculadora,
+editor de texto, leitor de PDF e EPUB, visualizadores de imagem e vídeo, digitalização, ferramentas
+de disco, compartilhamento e compactação, além do cliente Steam. O Steam é exclusivo do amd64 e
+precisa baixar o cliente e os jogos após a instalação; os jogos não fazem parte da imagem.
+O perfil `i686` recebe os aplicativos compatíveis com seu alvo Pentium II, mas não Firefox ESR,
+Thunderbird ou Steam. O perfil retro mantém uma seleção menor para CPUs Pentium e sistemas antigos.
+
+O Memy usa pacotes Debian, não instala diretamente o conjunto do Linux Mint 27 ou Ubuntu 26.04.
+Aplicativos próprios do Mint 27 beta não estão nos repositórios Trixie; onde possível, usamos
+alternativas Debian, como GNOME Calendar, GNOME System Monitor, Foliate e File Roller.
+
 O protótipo ainda configura uma senha previsível e login automático; isso precisa ser substituído
 antes de distribuir uma ISO. A senha de root fica bloqueada.
 
@@ -116,12 +129,9 @@ O QEMU mostra se a lógica de boot funciona. Ele **não** prova que uma placa-m�
   usando o `libcom32` do Syslinux instalado. O módulo foi compilado, mas ainda não foi validado
   iniciando a imagem em QEMU ou em BIOS/hardware real. Se uma CPU não couber nas classes aceitas,
   o seletor exibe uma mensagem e retorna; o retorno à tela manual ainda precisa de teste.
-- As listas de pacotes amd64 e i686 ainda não incluem navegador. A lista retro inclui navegadores
-  antigos, mas Jessie encerrou o suporte LTS em 2020 e o suporte estendido em 2025. Por isso, esses
-  navegadores não devem ser recomendados para navegação geral segura ([ciclo oficial de versões Debian](https://www.debian.org/releases/index.html)).
-- `libreoffice` foi acrescentado às listas de pacotes amd64 e i686 para incluir Writer, Calc e Impress.
-  Os rootfs e a imagem já construídos são anteriores a essa mudança; espaço e desempenho com a suíte
-  ainda precisam ser conferidos numa próxima reconstrução.
+- As listas foram ampliadas com aplicativos de uso comum e Steam no amd64. A nova seleção ainda
+  precisa ser reconstruída e medida; tamanho, dependências i386 do Steam e desempenho não foram
+  verificados nesta configuração.
 - Sem UEFI (só BIOS). PCs só-UEFI não vão bootar este disco ainda.
 - Sem modo diagnóstico que grave logs; fica para a próxima etapa.
 - A ISO não deve ser distribuída enquanto usar senha previsível e login automático. O tamanho final

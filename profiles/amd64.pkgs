@@ -55,6 +55,24 @@ ristretto
 atril
 celluloid
 libreoffice
+firefox-esr
+thunderbird
+gimp
+gnome-calculator
+gnome-calendar
+gnome-text-editor
+loupe
+simple-scan
+shotwell
+transmission-gtk
+gparted
+gnome-disk-utility
+gnome-software
+foliate
+
+# Jogos (o cliente Steam baixa os componentes e jogos depois da primeira abertura)
+steam-installer
+steam-devices
 firmware-b43-installer
 zram-tools
 

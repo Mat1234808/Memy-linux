@@ -77,6 +77,12 @@ mount --bind /dev "$ROOT/dev"
 mount -t devpts devpts "$ROOT/dev/pts"
 mounted=1
 
+# Steam no amd64 precisa das bibliotecas i386 para executar jogos e partes do cliente.
+# Habilitamos multiarch apenas neste perfil; o perfil i686 já é nativamente 32-bit.
+if [ "$PROFILE" = amd64 ]; then
+    sh_in dpkg --add-architecture i386
+fi
+
 printf '#!/bin/sh\nexit 101\n' > "$ROOT/usr/sbin/policy-rc.d"
 chmod +x "$ROOT/usr/sbin/policy-rc.d"
 
