@@ -78,6 +78,9 @@ O QEMU mostra se a lógica de boot funciona. Ele **não** prova que uma placa-m�
   foram tratados pelo fallback pacote a pacote.
 - `make-disk.sh` criou `memy.img` com 32 GiB. O perfil amd64 iniciou no QEMU: menu de boot, seleção
   automática e sessão XFCE.
+- Em teste manual posterior, o usuário confirmou que amd64, i686 e retro iniciam no QEMU. No retro,
+  a interface inicia, mas faltam alguns assets visuais, incluindo o cursor; a causa ainda não foi
+  confirmada.
 - O host tem KVM acessível. Isso ainda não valida medições de desempenho.
 - No guest, a porta `/dev/virtio-ports/com.redhat.spice.0` existe. `spice-vdagentd` falhou durante
   o boot e subiu após reinício manual; a transferência de texto ainda não foi confirmada.
@@ -89,19 +92,26 @@ O QEMU mostra se a lógica de boot funciona. Ele **não** prova que uma placa-m�
 
 ### Ainda não verificado
 
-- Boot de `i686` e `retro` no QEMU, funcionamento em hardware real ou BIOS antiga. O aviso de
-  geometria do extlinux ao usar loop device não foi investigado e não deve ser considerado inofensivo.
+- Funcionamento em hardware real ou BIOS antiga. O aviso de geometria do extlinux ao usar loop device
+  não foi investigado e não deve ser considerado inofensivo.
 - Desempenho: medições anteriores são inválidas, pois o QEMU provavelmente rodou sem KVM e o host
   estava usando swap. Ainda não há medição válida nem RAM mínima conhecida para os perfis.
 - Se o userland Jessie e o kernel 586 funcionam nos Pentium/K5/K6 previstos.
+- A causa dos assets ausentes na interface retro. A imagem de rootfs examinada contém cursores em
+  `/usr/share/icons/Adwaita/cursors`, mas não contém `/usr/share/icons/default/index.theme`; isso é
+  uma pista para investigar a seleção do tema, não uma causa confirmada.
 - A causa da falha inicial do `spice-vdagentd`; a hipótese de que ele inicia antes da porta virtio
   estar disponível ainda precisa de teste. Não inclua `spice-vdagent` nas listas distribuídas só
   para esse experimento.
 
 ## Lacunas conhecidas
 
-- O syslinux não distingue i586 de i686: o perfil **retro é só manual** pelo menu. Um Pentium I escolhendo
-  "Automatico" cai no kernel i686 e para com erro.
+- O boot automático atual (`ifcpu64.c32`) escolhe entre amd64, i686 com PAE e i686 sem PAE; o retro
+  continua manual. A próxima meta é detectar também a classe de CPU para escolher entre i586/retro e
+  i686 automaticamente. Essa distinção ainda não está implementada nem validada.
+- As listas de pacotes amd64 e i686 ainda não incluem navegador. A lista retro inclui navegadores
+  antigos, mas Jessie encerrou o suporte LTS em 2020 e o suporte estendido em 2025. Por isso, esses
+  navegadores não devem ser recomendados para navegação geral segura ([ciclo oficial de versões Debian](https://www.debian.org/releases/index.html)).
 - Sem UEFI (só BIOS). PCs só-UEFI não vão bootar este disco ainda.
 - Sem modo diagnóstico que grave logs; fica para a próxima etapa.
 - A ISO não deve ser distribuída enquanto usar senha previsível e login automático. O tamanho final

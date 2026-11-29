@@ -19,7 +19,7 @@ Este arquivo registra o contexto e o progresso das tarefas neste repositório pa
 
 - O README descreve dois projetos independentes: Memy Linux e o componente experimental Memy Windows.
 - O Memy Windows começa como protótipo de PE Loader x86-64 em Rust, com escopo e plano em `docs/memy-windows/TDD.md`.
-- O README informa que builds Debian, instalação do extlinux e boot em hardware real ainda não foram testados.
+- O estado verificado dos builds e do boot está no README principal; boot em hardware real ainda não foi comprovado.
 
 ## Registro de progresso
 
@@ -46,3 +46,11 @@ Este arquivo registra o contexto e o progresso das tarefas neste repositório pa
 - Validação: `cargo test --offline` (29 testes), `cargo test --offline --features demo-execution` (29 testes do parser + 6 da demonstração), `cargo fmt --check` e `cargo clippy --offline --all-targets --all-features -- -D warnings` passaram com Rust/Cargo 1.100.1.
 - Commit publicado: `99e8fe1` (`Add isolated PE execution demo`). Documentação técnica atualizada em `docs/memy-windows/TDD.md` e `components/memy-windows/README.md`.
 - Organização: documentos de acompanhamento foram movidos para `docs/project-notes/`; não fazem parte do código ou da documentação de entrega do componente.
+
+### Memy Linux — atualização após teste manual do usuário (29/11/2026)
+
+- O usuário confirmou que os perfis amd64, i686 e retro iniciam no QEMU. No retro, a interface aparece, mas alguns assets visuais — incluindo o cursor — não aparecem. A causa ainda não está confirmada.
+- O rootfs retro examinado contém arquivos de cursor em `/usr/share/icons/Adwaita/cursors`, mas não tem `/usr/share/icons/default/index.theme`; `icewm-themes` também não foi instalado. Hipótese de trabalho: seleção/encaminhamento de tema de cursor ou tema IceWM incompleto. Testar antes de alterar a lista ou configuração.
+- As listas amd64 e i686 não têm navegador. `firefox-esr` é candidato para Trixie e Bookworm e está publicado pelo Debian para amd64 e i386 ([Trixie](https://packages.debian.org/trixie/firefox-esr), [Bookworm](https://packages.debian.org/bookworm/firefox-esr)); confirmar tamanho, RAM e instalação no rootfs antes de adotar. A lista retro já contém Iceweasel/Netsurf/Dillo, mas Jessie encerrou LTS em 2020 e ELTS em 2025 ([ciclo de versões Debian](https://www.debian.org/releases/index.html)); navegadores de Jessie não devem ser recomendados para navegação geral segura.
+- A meta nova do usuário é automatizar a escolha também para retro. Hoje `ifcpu64.c32` distingue long mode, PAE e fallback sem PAE; `ifcpu.c32` reconhece recursos como 64-bit, PAE, virtualização, múltiplos núcleos e hypervisor, mas não fornece uma escolha direta por família i586/i686 ([ifcpu64.c](https://kernel.googlesource.com/pub/scm/boot/syslinux/syslinux/+/refs/tags/syslinux-6.03/com32/modules/ifcpu64.c), [ifcpu.c](https://kernel.googlesource.com/pub/scm/boot/syslinux/syslinux/+/refs/tags/syslinux-6.03/com32/modules/ifcpu.c)). O manual documenta `SYSAPPEND 8` para acrescentar identificação de família/recursos (`CPU=...`) à linha de comando do kernel ([configuração Syslinux](https://kernel.googlesource.com/pub/scm/boot/syslinux/syslinux/+/refs/tags/syslinux-6.03/txt/syslinux.cfg.txt)); isso informa o kernel, mas não seleciona sozinho outro kernel antes do boot. Investigar detector próprio ou outro bootloader sem presumir compatibilidade com BIOS antiga.
+- Próximos trabalhos: (1) diagnosticar cursores/temas no retro; (2) definir uma lista de aplicativos por perfil, começando por navegador para amd64/i686 e avaliando explicitamente o limite de segurança do Jessie; (3) projetar e testar o seletor de CPU para amd64, i686 PAE, i686 sem PAE e retro. Não gerar rootfs nem disco até decidir a lista e autorizar a reconstrução.
