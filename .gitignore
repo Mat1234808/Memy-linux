@@ -2,3 +2,4 @@
 *.img
 *.img.*
 *.log
+/components/memy-windows/target/

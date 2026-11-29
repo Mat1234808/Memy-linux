@@ -1,0 +1,36 @@
+# Memy Windows
+
+Componente experimental de compatibilidade Windows desenvolvido dentro do repositório Memy,
+com ciclo independente do Memy Linux. Nada neste diretório é instalado nos perfis Linux nem
+participa da compilação ou do boot da distribuição.
+
+## Escopo inicial
+
+O primeiro protótipo será um carregador de executáveis PE x86-64. O escopo, as etapas e os
+critérios de aceitação estão em [`../../docs/memy-windows/TDD.md`](../../docs/memy-windows/TDD.md).
+
+Esta pasta começa intencionalmente pequena. O protótipo usará Rust com Cargo e começará sem
+dependências externas; a divisão em módulos será definida conforme o loader crescer. Os
+diretórios para runtime, gráficos, dispositivos, subsistema NT e virtualização serão adicionados
+quando houver componentes reais que os justifiquem.
+
+## Estado do protótipo
+
+As Etapas A a D estão implementadas em `src/lib.rs` e `src/inspect.rs`. `parse_headers` valida
+cabeçalhos DOS, COFF, PE32+ x86-64, alinhamentos, intervalos e diretórios. `map_image` copia
+cabeçalhos e seções para um `Vec<u8>` zerado; `apply_relocations` aplica `DIR64` em uma base
+simulada; `inspect_imports_exports` lista imports e exports sem carregar DLLs ou resolver símbolos.
+O código PE não é executado nem recebe permissões executáveis. A alocação de imagem padrão é
+limitada a 256 MiB; `map_image_with_limit` permite ao chamador fornecer outro teto. Os testes usam
+fixtures PE sintéticas geradas no próprio código de teste.
+
+Com Rust 2024 instalado, compile e rode os testes a partir desta pasta com `cargo test`.
+Validação atual: 29 testes passaram com `cargo test --offline`; `cargo fmt --check` e
+`cargo clippy --offline --all-targets -- -D warnings` também passaram, usando rustc/cargo 1.100.1.
+
+## Limites e segurança
+
+- Não há promessa de compatibilidade universal nem de suporte oficial por desenvolvedores de jogos.
+- Anticheats e mecanismos de integridade não serão adulterados, contornados ou enganados.
+- Drivers Windows de kernel exigem interfaces compatíveis com NT; não são módulos Linux comuns.
+- Recursos de virtualização são uma linha experimental separada, não requisito do primeiro protótipo.

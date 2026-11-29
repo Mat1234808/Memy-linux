@@ -1,4 +1,15 @@
-# Memy Linux — build instalado (sem live-build)
+# Memy Linux
+
+Este repositório reúne dois projetos relacionados, mas com desenvolvimento independente:
+
+- **Memy Linux:** distribuição portátil baseada em Debian, descrita abaixo.
+- **Memy Windows:** componente experimental de compatibilidade Windows. Seu escopo inicial
+  e plano técnico estão em [`docs/memy-windows/TDD.md`](docs/memy-windows/TDD.md).
+
+O Memy Windows não faz parte dos scripts de compilação, perfis ou inicialização do Memy Linux.
+Criar o componente neste repositório não o instala na distribuição.
+
+## Memy Linux — build instalado (sem live-build)
 
 Um disco com **3 sistemas** (um por base Debian) + `/boot` compartilhado + dados compartilhados.
 O extlinux detecta a CPU e escolhe o perfil.
@@ -65,3 +76,15 @@ O QEMU mostra se a lógica de boot funciona. Ele **não** prova que uma placa-m�
 - Sem UEFI (só BIOS). PCs só-UEFI não vão bootar este disco ainda.
 - Sem modo diagnóstico que grave logs; fica para a próxima etapa.
 - O repositório antigo (`auto/`, `config/`, `build-all-in-one.sh`) não é mais usado aqui.
+
+## Memy Windows
+
+O trabalho começa por um protótipo de **PE Loader x86-64**, para interpretar e carregar
+executáveis Windows simples em um ambiente controlado. A primeira versão não pretende
+implementar Win32 completo, DirectX, drivers de kernel ou compatibilidade com anticheats.
+Consulte o [TDD v1.0](docs/memy-windows/TDD.md) para escopo, etapas e critérios de validação.
+
+O componente fica em [`components/memy-windows/`](components/memy-windows/README.md) e deve
+ser compilável e testável de forma independente, usando Rust e Cargo no protótipo inicial.
+Dependências só serão adicionadas aos perfis Linux após uma decisão futura de integração por
+pacotes. Compatibilidade técnica com um jogo também não significa suporte oficial de seu desenvolvedor.
