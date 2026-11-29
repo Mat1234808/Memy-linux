@@ -33,6 +33,25 @@ for c in sfdisk mke2fs losetup mount umount extlinux dd cp; do
     command -v "$c" >/dev/null || { echo "falta o comando: $c (apt install fdisk e2fsprogs extlinux syslinux-common)" >&2; exit 1; }
 done
 
+SYSMOD=""
+for d in /usr/lib/syslinux/modules/bios /usr/share/syslinux /usr/lib/syslinux; do
+    [ -f "$d/libcom32.c32" ] && { SYSMOD="$d"; break; }
+done
+[ -n "$SYSMOD" ] || { echo "não achei os módulos do syslinux (apt install syslinux-common)" >&2; exit 1; }
+for m in ldlinux.c32 libcom32.c32 libutil.c32 menu.c32; do
+    [ -f "$SYSMOD/$m" ] || { echo "não achei $SYSMOD/$m" >&2; exit 1; }
+done
+MBR=""
+for f in /usr/lib/syslinux/mbr/mbr.bin /usr/lib/EXTLINUX/mbr.bin /usr/share/syslinux/mbr.bin; do
+    [ -f "$f" ] && { MBR="$f"; break; }
+done
+[ -n "$MBR" ] || { echo "não achei o mbr.bin do syslinux" >&2; exit 1; }
+
+# Compile the selector before creating or truncating the requested disk image.
+CPU_MOD=$(mktemp /tmp/memy-cpu.XXXXXX.c32)
+trap 'rm -f "$CPU_MOD"' EXIT
+"$HERE/boot/build-memy-cpu.sh" "$SYSMOD" "$CPU_MOD"
+
 # Recursos do ext4 que kernels antigos (3.x) não leem: ficam desligados nas partições "compatíveis".
 COMPAT_FEATURES="^metadata_csum,^64bit,^orphan_file"
 
@@ -72,6 +91,7 @@ cleanup() {
     for d in boot amd64 i686 retro dados; do mountpoint -q "$WORK/$d" && umount "$WORK/$d"; done
     [ "$ATTACHED" = 1 ] && losetup -d "$DEV"
     rmdir "$WORK"/* "$WORK" 2>/dev/null
+    rm -f "$CPU_MOD"
 }
 trap cleanup EXIT
 
@@ -159,22 +179,12 @@ echo ">>> kernels"
 for p in amd64 i686 retro; do copy_kernels "$p"; done
 
 # ---------------------------------------------------------------- extlinux
-SYSMOD=""
-for d in /usr/lib/syslinux/modules/bios /usr/share/syslinux /usr/lib/syslinux; do
-    [ -f "$d/ifcpu64.c32" ] && { SYSMOD="$d"; break; }
-done
-[ -n "$SYSMOD" ] || { echo "não achei os módulos do syslinux (apt install syslinux-common)" >&2; exit 1; }
-MBR=""
-for f in /usr/lib/syslinux/mbr/mbr.bin /usr/lib/EXTLINUX/mbr.bin /usr/share/syslinux/mbr.bin; do
-    [ -f "$f" ] && { MBR="$f"; break; }
-done
-[ -n "$MBR" ] || { echo "não achei o mbr.bin do syslinux" >&2; exit 1; }
-
 echo ">>> extlinux"
 mkdir -p "$WORK/boot/extlinux"
-for m in ldlinux.c32 libcom32.c32 libutil.c32 menu.c32 ifcpu64.c32; do
+for m in ldlinux.c32 libcom32.c32 libutil.c32 menu.c32; do
     cp "$SYSMOD/$m" "$WORK/boot/extlinux/"
 done
+cp "$CPU_MOD" "$WORK/boot/extlinux/memy-cpu.c32"
 cp "$HERE/boot/extlinux.conf" "$WORK/boot/extlinux/extlinux.conf"
 extlinux --install "$WORK/boot/extlinux"
 dd if="$MBR" of="$DEV" bs=440 count=1 conv=notrunc status=none

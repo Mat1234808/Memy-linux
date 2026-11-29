@@ -23,7 +23,7 @@ O extlinux detecta a CPU e escolhe o perfil.
 ## Dependências (no PC onde você constrói; Debian 13)
 
 ```
-sudo apt install debootstrap fdisk e2fsprogs extlinux syslinux-common qemu-system-x86
+sudo apt install debootstrap fdisk e2fsprogs extlinux syslinux-common gcc binutils qemu-system-x86
 ```
 
 ## Uso
@@ -109,11 +109,13 @@ O QEMU mostra se a lógica de boot funciona. Ele **não** prova que uma placa-m�
 - O boot automático atual (`ifcpu64.c32`) escolhe entre amd64, i686 com PAE e i686 sem PAE; o retro
   continua manual. `ifcpu.c32` testa recursos como PAE e long mode, mas não oferece condição por
   família i586/i686. `SYSAPPEND 8` pode acrescentar `CPU=<família><recursos>` à linha de comando do
-  Linux, mas isso acontece depois da escolha e do carregamento do kernel. A proposta é criar um
-  módulo COM32 que escolha automaticamente entre os quatro caminhos antes do Linux. A tela padrão
-  deixará de listar os sistemas: ficará oculta durante a contagem regressiva, com o menu manual
-  disponível se uma tecla for pressionada. Manter rótulos manuais para recuperação e testar modelos
-  de CPU no QEMU. Ainda não implementado nem validado.
+  Linux, mas isso acontece depois da escolha e do carregamento do kernel. `boot/memy-cpu.c` agora
+  lê CPUID antes do Linux: long mode seleciona amd64; CPUs família 6+ vão ao i686 com ou sem PAE;
+  família 5 com TSC vai ao retro. O menu de perfis fica oculto no boot normal; pressionar uma tecla
+  durante a contagem regressiva abre as opções manuais. `make-disk.sh` compila o módulo COM32
+  usando o `libcom32` do Syslinux instalado. O módulo foi compilado, mas ainda não foi validado
+  iniciando a imagem em QEMU ou em BIOS/hardware real. Se uma CPU não couber nas classes aceitas,
+  o seletor exibe uma mensagem e retorna; o retorno à tela manual ainda precisa de teste.
 - As listas de pacotes amd64 e i686 ainda não incluem navegador. A lista retro inclui navegadores
   antigos, mas Jessie encerrou o suporte LTS em 2020 e o suporte estendido em 2025. Por isso, esses
   navegadores não devem ser recomendados para navegação geral segura ([ciclo oficial de versões Debian](https://www.debian.org/releases/index.html)).
