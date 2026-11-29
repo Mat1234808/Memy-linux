@@ -16,7 +16,7 @@ O extlinux detecta a CPU e escolhe o perfil.
 
 | Perfil | Base | Kernel | Hardware |
 |---|---|---|---|
-| `amd64` | Debian 13 trixie | `amd64` | 64 bits (Cinnamon ou XFCE, escolhido pelo `ethereum-hw-profile`) |
+| `amd64` | Debian 13 trixie | `amd64` | 64 bits (Cinnamon ou XFCE, escolhido pelo `ethereum-hw-profile`; pode forçar com `ethereum.profile=cinnamon` ou `ethereum.profile=xfce`) |
 | `i686`  | Debian 12 bookworm | `686-pae` e `686` | 32 bits i686 (PII em diante) |
 | `retro` | Debian 8 jessie (arquivo) | `586` | Pentium, K5, K6 (precisa de TSC). **Não roda em 486.** |
 
@@ -28,17 +28,24 @@ sudo apt install debootstrap fdisk e2fsprogs extlinux syslinux-common qemu-syste
 
 ## Uso
 
+Execute os comandos a partir da raiz do clone:
+
 ```
-sudo ./memy-build/build-profile.sh amd64     # um de cada vez; pode demorar
-sudo ./memy-build/build-profile.sh i686
-sudo ./memy-build/build-profile.sh retro
-sudo ./memy-build/make-disk.sh memy.img 32G  # ou um dispositivo: sudo ./make-disk.sh /dev/sdX
+sudo ./build-profile.sh amd64     # um de cada vez; pode demorar
+sudo ./build-profile.sh i686
+sudo ./build-profile.sh retro
+sudo ./make-disk.sh memy.img 32G
 ```
+
+O último comando cria um arquivo de imagem. Para gravar diretamente em um dispositivo, passe o
+caminho dele, por exemplo `sudo ./make-disk.sh /dev/sdX`; isso apaga os dados do dispositivo.
+Confirme cuidadosamente o destino antes de usar essa forma.
 
 Os rootfs ficam em `build/`. Pacotes que não existem na release são pulados e listados em
 `build/missing-<perfil>.txt`. **Leia esses arquivos.**
 
-Usuário padrão: `user` / senha `memy` (troque: `MEMY_PASS=... ./build-profile.sh ...`). Root fica bloqueado.
+O protótipo ainda configura uma senha previsível e login automático; isso precisa ser substituído
+antes de distribuir uma ISO. A senha de root fica bloqueada.
 
 ## Testar sem hardware (QEMU)
 
@@ -61,13 +68,35 @@ O QEMU mostra se a lógica de boot funciona. Ele **não** prova que uma placa-m�
   de cada perfil por `bind mount` (fstab). O resto do `/home` é separado por perfil, de propósito.
 - Cada perfil monta a `/boot` compartilhada em `/boot/memy`; o hook `zz-memy-boot` copia ali os kernels novos.
 
-## O que NÃO foi testado (importante)
+## Estado de validação
 
-- `debootstrap` dos três perfis (a máquina onde isto foi escrito não alcança os espelhos do Debian).
-- Instalação do extlinux e boot real. Só foram testados: sintaxe (`shellcheck`), a tabela de partições
-  (`sfdisk`), o formato ext4 compatível e a lógica de cópia dos kernels.
-- Se as listas de pacotes existem em cada release (por isso o fallback pacote por pacote).
-- Se o userland do jessie e os kernels aceitam as CPUs que você quer. O jessie usa systemd por padrão (mais pesado).
+### Confirmado em execução
+
+- Os rootfs `amd64` (Trixie), `i686` (Bookworm) e `retro` (Jessie) foram construídos. Sem compressão,
+  ocupam aproximadamente 3,0 GB, 2,8 GB e 1,2 GB, respectivamente.
+- No rootfs retro, `epdfview` e `icewm-themes` não foram instalados; os demais pacotes disponíveis
+  foram tratados pelo fallback pacote a pacote.
+- `make-disk.sh` criou `memy.img` com 32 GiB. O perfil amd64 iniciou no QEMU: menu de boot, seleção
+  automática e sessão XFCE.
+- O host tem KVM acessível. Isso ainda não valida medições de desempenho.
+- No guest, a porta `/dev/virtio-ports/com.redhat.spice.0` existe. `spice-vdagentd` falhou durante
+  o boot e subiu após reinício manual; a transferência de texto ainda não foi confirmada.
+
+### Conferido na revisão da sandbox, sem executar debootstrap
+
+- Sintaxe dos scripts com `shellcheck`, tabela de partições com `sfdisk`, recursos ext4 compatíveis
+  com kernels antigos e lógica de cópia de kernels do `make-disk.sh`.
+
+### Ainda não verificado
+
+- Boot de `i686` e `retro` no QEMU, funcionamento em hardware real ou BIOS antiga. O aviso de
+  geometria do extlinux ao usar loop device não foi investigado e não deve ser considerado inofensivo.
+- Desempenho: medições anteriores são inválidas, pois o QEMU provavelmente rodou sem KVM e o host
+  estava usando swap. Ainda não há medição válida nem RAM mínima conhecida para os perfis.
+- Se o userland Jessie e o kernel 586 funcionam nos Pentium/K5/K6 previstos.
+- A causa da falha inicial do `spice-vdagentd`; a hipótese de que ele inicia antes da porta virtio
+  estar disponível ainda precisa de teste. Não inclua `spice-vdagent` nas listas distribuídas só
+  para esse experimento.
 
 ## Lacunas conhecidas
 
@@ -75,6 +104,9 @@ O QEMU mostra se a lógica de boot funciona. Ele **não** prova que uma placa-m�
   "Automatico" cai no kernel i686 e para com erro.
 - Sem UEFI (só BIOS). PCs só-UEFI não vão bootar este disco ainda.
 - Sem modo diagnóstico que grave logs; fica para a próxima etapa.
+- A ISO não deve ser distribuída enquanto usar senha previsível e login automático. O tamanho final
+  da ISO ainda precisa ser medido com `mksquashfs`, e as licenças de pacotes `contrib`/`non-free`
+  precisam ser revisadas.
 - O repositório antigo (`auto/`, `config/`, `build-all-in-one.sh`) não é mais usado aqui.
 
 ## Memy Windows

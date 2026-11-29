@@ -5,7 +5,8 @@
 # Saída: build/rootfs-<perfil>/
 #
 # Variáveis opcionais:
-#   FORCE=1          apaga e refaz um rootfs que já existe
+#   FORCE=1 (padrão)  apaga e refaz um rootfs que já existe
+#   FORCE=0           aborta se o rootfs já existir
 #   MEMY_USER=user   nome do usuário (o ethereum-hw-profile espera "user" para o autologin)
 #   MEMY_PASS=memy   senha do usuário (TROQUE depois do primeiro boot)
 #   MEMY_TZ=America/Sao_Paulo   MEMY_LOCALE=pt_BR.UTF-8   MEMY_KBD=br
@@ -36,7 +37,7 @@ MISSING="$BUILD_DIR/missing-$PROFILE.txt"
 
 mkdir -p "$BUILD_DIR"
 if [ -e "$ROOT" ]; then
-    [ "${FORCE:-1}" = 1 ] || { echo "$ROOT já existe (use FORCE=1 para refazer)" >&2; exit 1; }
+    [ "${FORCE:-1}" = 1 ] || { echo "$ROOT já existe (FORCE diferente de 1 impede a substituição)" >&2; exit 1; }
     rm -rf "$ROOT"
 fi
 : > "$MISSING"
