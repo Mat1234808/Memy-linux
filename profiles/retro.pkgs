@@ -13,7 +13,6 @@ xorg
 xserver-xorg-video-all
 xserver-xorg-input-all
 icewm
-icewm-themes
 lightdm
 lightdm-gtk-greeter
 
