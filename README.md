@@ -110,9 +110,10 @@ O QEMU mostra se a lógica de boot funciona. Ele **não** prova que uma placa-m�
   continua manual. `ifcpu.c32` testa recursos como PAE e long mode, mas não oferece condição por
   família i586/i686. `SYSAPPEND 8` pode acrescentar `CPU=<família><recursos>` à linha de comando do
   Linux, mas isso acontece depois da escolha e do carregamento do kernel. A proposta é criar um
-  módulo COM32 que leia CPUID antes do kernel e selecione retro para família 5 com TSC, amd64 para
-  long mode e i686 com ou sem PAE para família 6 ou superior. Manter os rótulos manuais e testar
-  modelos de CPU no QEMU. Ainda não implementado nem validado.
+  módulo COM32 que escolha automaticamente entre os quatro caminhos antes do Linux. A tela padrão
+  deixará de listar os sistemas: ficará oculta durante a contagem regressiva, com o menu manual
+  disponível se uma tecla for pressionada. Manter rótulos manuais para recuperação e testar modelos
+  de CPU no QEMU. Ainda não implementado nem validado.
 - As listas de pacotes amd64 e i686 ainda não incluem navegador. A lista retro inclui navegadores
   antigos, mas Jessie encerrou o suporte LTS em 2020 e o suporte estendido em 2025. Por isso, esses
   navegadores não devem ser recomendados para navegação geral segura ([ciclo oficial de versões Debian](https://www.debian.org/releases/index.html)).
