@@ -107,8 +107,12 @@ O QEMU mostra se a lógica de boot funciona. Ele **não** prova que uma placa-m�
 ## Lacunas conhecidas
 
 - O boot automático atual (`ifcpu64.c32`) escolhe entre amd64, i686 com PAE e i686 sem PAE; o retro
-  continua manual. A próxima meta é detectar também a classe de CPU para escolher entre i586/retro e
-  i686 automaticamente. Essa distinção ainda não está implementada nem validada.
+  continua manual. `ifcpu.c32` testa recursos como PAE e long mode, mas não oferece condição por
+  família i586/i686. `SYSAPPEND 8` pode acrescentar `CPU=<família><recursos>` à linha de comando do
+  Linux, mas isso acontece depois da escolha e do carregamento do kernel. A proposta é criar um
+  módulo COM32 que leia CPUID antes do kernel e selecione retro para família 5 com TSC, amd64 para
+  long mode e i686 com ou sem PAE para família 6 ou superior. Manter os rótulos manuais e testar
+  modelos de CPU no QEMU. Ainda não implementado nem validado.
 - As listas de pacotes amd64 e i686 ainda não incluem navegador. A lista retro inclui navegadores
   antigos, mas Jessie encerrou o suporte LTS em 2020 e o suporte estendido em 2025. Por isso, esses
   navegadores não devem ser recomendados para navegação geral segura ([ciclo oficial de versões Debian](https://www.debian.org/releases/index.html)).
