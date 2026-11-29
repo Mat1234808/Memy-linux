@@ -112,6 +112,9 @@ O QEMU mostra se a lógica de boot funciona. Ele **não** prova que uma placa-m�
 - As listas de pacotes amd64 e i686 ainda não incluem navegador. A lista retro inclui navegadores
   antigos, mas Jessie encerrou o suporte LTS em 2020 e o suporte estendido em 2025. Por isso, esses
   navegadores não devem ser recomendados para navegação geral segura ([ciclo oficial de versões Debian](https://www.debian.org/releases/index.html)).
+- `libreoffice` foi acrescentado às listas de pacotes amd64 e i686 para incluir Writer, Calc e Impress.
+  Os rootfs e a imagem já construídos são anteriores a essa mudança; espaço e desempenho com a suíte
+  ainda precisam ser conferidos numa próxima reconstrução.
 - Sem UEFI (só BIOS). PCs só-UEFI não vão bootar este disco ainda.
 - Sem modo diagnóstico que grave logs; fica para a próxima etapa.
 - A ISO não deve ser distribuída enquanto usar senha previsível e login automático. O tamanho final
