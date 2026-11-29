@@ -2,7 +2,7 @@
 
 **Versão:** 1.0
 
-**Estado:** Etapas A, B, C e D implementadas; testes sintéticos passando
+**Estado:** Etapas A–E implementadas; Etapa E é somente uma demonstração fixa e isolada
 
 **Escopo:** primeiro protótipo de PE Loader x86-64
 
@@ -107,15 +107,46 @@ forwarders, limites de diretório, strings truncadas e índices inválidos.
 
 ### Etapa E — demonstração de execução
 
-- Usar um executável de terminal x86-64 deliberadamente mínimo e de autoria do projeto.
-- Executá-lo apenas por meio de um harness de teste isolado, com limites claros de processo e
-  memória; nunca saltar para o entry point dentro do processo principal do loader.
-- Documentar quais chamadas e imports o exemplo exige e quais serviços o protótipo fornece.
-- Se a execução depender de componentes ainda inexistentes, manter esta etapa bloqueada e
-  ampliar primeiro o escopo técnico por revisão do documento.
+**Implementação limitada:**
 
-**Pronto quando:** o exemplo termina com resultado conhecido no ambiente de teste, e falhas
-continuam confinadas ao processo de teste.
+- Manter uma fixture PE de console x86-64 mínima criada no próprio projeto; sua instrução de
+  entrada também está registrada em assembly em `demo/exit42.S`. Ela chama somente
+  `kernel32.dll!ExitProcess` com o código `42`.
+- Executar o exemplo em um processo auxiliar Linux x86-64 iniciado pelo harness. O processo
+  principal nunca mapeia memória executável nem transfere controle para o PE.
+- No auxiliar, validar e mapear somente a fixture incluída no projeto. Resolver apenas o par
+  exato `kernel32.dll!ExitProcess`, direcionando-o a um stub de teste que termina o processo Linux
+  com o mesmo código. Isso testa uma chamada de ABI e uma resolução controlada; não implementa nem
+  carrega `kernel32.dll`.
+- Preparar as páginas como leitura/escrita, copiar e ajustar os dados, depois aplicar permissões
+  sem páginas simultaneamente graváveis e executáveis: cabeçalhos somente para leitura, código
+  somente para leitura/execução e dados sem execução. O runner constrói e mapeia apenas a fixture
+  conhecida, com essas três páginas e permissões definidas.
+- Antes de chamar o entry point no processo auxiliar, ativar `no_new_privs`, limites de CPU, memória
+  virtual e core dump, mais um filtro seccomp que permita apenas encerrar o processo. O pai aplica
+  um timeout de parede e encerra o auxiliar se ele exceder o tempo. Limites implementados: CPU
+  soft 1 s/hard 2 s, memória virtual 256 MiB e timeout geral 3 s (o caso de timeout usa 200 ms).
+- Usar o código de saída `42` como resultado conhecido. Não passar caminhos nem arquivos fornecidos
+  pelo usuário ao auxiliar; a demonstração executa apenas a fixture própria do projeto.
+- Manter qualquer API Linux e código `unsafe` em um pacote/binário auxiliar restrito a Linux
+  x86-64. Uma dependência pequena de FFI pode ser necessária ali; o parser e o mapeador continuam
+  sem dependências e sem capacidade de execução.
+
+O filtro seccomp depende do suporte do kernel e de `no_new_privs`; os limites de CPU e endereço
+virtual são recursos Linux distintos. A implementação usa essas medidas como contenção de uma fixture
+controlada, não como uma sandbox aprovada para executar executáveis PE arbitrários.
+
+**Pronto quando:** a fixture termina com código 42 no processo auxiliar; um import diferente é
+recusado antes da transferência de controle; uma falha ou timeout termina somente o auxiliar; e
+os testes confirmam que o processo principal continua ativo. Compatibilidade com programas
+Windows reais permanece fora do que esta demonstração prova.
+
+O runner está em `components/memy-windows/` atrás da feature opcional `demo-execution`, e só
+compila em Linux x86-64. A fixture assembly versionada está em `demo/exit42.S`; os bytes PE
+sintéticos determinísticos são montados pelo runner para exercitar também falha, loop, syscall
+bloqueada e import desconhecido. Para validar, use `cargo test --offline --features demo-execution`.
+Os seis testes da demonstração e os 29 testes do parser devem passar. Sem a feature, o parser
+continua sem código de execução e sem dependências externas.
 
 ## 6. Interface conceitual
 
@@ -160,14 +191,12 @@ por integrar compilação e testes em um fluxo independente dos scripts Linux do
 As escolhas iniciais para a Etapa A foram confirmadas: usar fixtures PE sintéticas geradas nos
 testes, Rust 2024 e um subconjunto do formato implementado incrementalmente, conferindo regras
 contra a [especificação PE da Microsoft](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).
-O parser e 11 testes sintéticos estão em `components/memy-windows/`. A validação cobre limites de
-cabeçalho, alinhamentos, contagens, entry point e intervalos de seção. Ainda não se afirma
+O parser e os testes sintéticos estão em `components/memy-windows/`. A validação cobre cabeçalhos,
+mapeamento, relocations e inspeção de imports/exports. Ainda não se afirma
 compatibilidade com toda variação de PE; novos casos reais poderão motivar expansão do subconjunto.
 
-O harness da demonstração (Etapa E) também exige uma decisão própria sobre isolamento e limites
-de segurança; essa escolha não bloqueia o parser das Etapas A–D.
-
-Não presumir uma decisão para esses pontos só porque a estrutura de diretórios foi proposta.
+O usuário aprovou este escopo antes da implementação. A aprovação cobre somente a fixture fixa e
+os limites acima; não estende o runner a arquivos PE externos ou aplicações Windows arbitrárias.
 
 ## 9. Restrições de segurança e suporte
 
@@ -182,6 +211,6 @@ Não presumir uma decisão para esses pontos só porque a estrutura de diretóri
 ## 10. Critério de conclusão do protótipo
 
 O protótipo inicial estará concluído quando as etapas A–D tiverem implementação e testes
-automatizados reproduzíveis, com documentação de limitações. A etapa E é um marco separado e
-só será considerada concluída quando houver um método de execução isolado, revisado e demonstrado.
-Concluir este protótipo não significa que exista um runtime Windows utilizável.
+automatizados reproduzíveis, com documentação de limitações, e a demonstração restrita da Etapa E
+passar em Linux x86-64. Concluir este protótipo não significa que exista um runtime Windows
+utilizável.

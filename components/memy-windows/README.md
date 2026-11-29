@@ -20,13 +20,20 @@ As Etapas A a D estão implementadas em `src/lib.rs` e `src/inspect.rs`. `parse_
 cabeçalhos DOS, COFF, PE32+ x86-64, alinhamentos, intervalos e diretórios. `map_image` copia
 cabeçalhos e seções para um `Vec<u8>` zerado; `apply_relocations` aplica `DIR64` em uma base
 simulada; `inspect_imports_exports` lista imports e exports sem carregar DLLs ou resolver símbolos.
-O código PE não é executado nem recebe permissões executáveis. A alocação de imagem padrão é
+Nas etapas A–D, o código PE não é executado nem recebe permissões executáveis. A alocação de imagem padrão é
 limitada a 256 MiB; `map_image_with_limit` permite ao chamador fornecer outro teto. Os testes usam
 fixtures PE sintéticas geradas no próprio código de teste.
 
-Com Rust 2024 instalado, compile e rode os testes a partir desta pasta com `cargo test`.
-Validação atual: 29 testes passaram com `cargo test --offline`; `cargo fmt --check` e
-`cargo clippy --offline --all-targets -- -D warnings` também passaram, usando rustc/cargo 1.100.1.
+Etapa E adiciona um runner Linux x86-64 opcional (`demo-execution`) para uma fixture PE própria
+que chama apenas `kernel32.dll!ExitProcess` redirecionado a um stub local. A execução ocorre em
+processo auxiliar com permissões W^X, limites de recursos e seccomp. Não recebe arquivos externos
+e não é uma sandbox para programas Windows arbitrários. Confira os detalhes e limites no TDD.
+
+Com Rust 2024 instalado, compile e rode os testes do parser a partir desta pasta com `cargo test`.
+Para incluir a demonstração Linux x86-64, use `cargo test --offline --features demo-execution`.
+Validação atual: 29 testes do parser e seis testes da demonstração passaram; `cargo fmt --check`
+e `cargo clippy --offline --all-targets --all-features -- -D warnings` também passaram, usando
+rustc/cargo 1.100.1.
 
 ## Limites e segurança
 

@@ -9,4 +9,17 @@ description = "Incremental x86-64 PE parser for the Memy Windows prototype"
 name = "memy_pe_loader"
 path = "src/lib.rs"
 
+[features]
+demo-execution = []
+
+[[bin]]
+name = "memy-pe-demo-runner"
+path = "src/bin/demo_runner.rs"
+required-features = ["demo-execution"]
+
+[[test]]
+name = "demo_runner"
+path = "tests/demo_runner.rs"
+required-features = ["demo-execution"]
+
 [dependencies]
