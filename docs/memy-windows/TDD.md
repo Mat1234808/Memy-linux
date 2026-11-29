@@ -133,8 +133,8 @@ forwarders, limites de diretório, strings truncadas e índices inválidos.
   sem dependências e sem capacidade de execução.
 
 O filtro seccomp depende do suporte do kernel e de `no_new_privs`; os limites de CPU e endereço
-virtual são recursos Linux distintos. A implementação usa essas medidas como contenção de uma fixture
-controlada, não como uma sandbox aprovada para executar executáveis PE arbitrários.
+virtual são recursos Linux distintos. A implementação usa essas medidas como contenção de uma
+fixture controlada, não como uma sandbox aprovada para executar executáveis PE arbitrários.
 
 **Pronto quando:** a fixture termina com código 42 no processo auxiliar; um import diferente é
 recusado antes da transferência de controle; uma falha ou timeout termina somente o auxiliar; e
@@ -195,8 +195,8 @@ O parser e os testes sintéticos estão em `components/memy-windows/`. A valida�
 mapeamento, relocations e inspeção de imports/exports. Ainda não se afirma
 compatibilidade com toda variação de PE; novos casos reais poderão motivar expansão do subconjunto.
 
-O usuário aprovou este escopo antes da implementação. A aprovação cobre somente a fixture fixa e
-os limites acima; não estende o runner a arquivos PE externos ou aplicações Windows arbitrárias.
+O escopo implementado cobre somente a fixture fixa e os limites acima; o runner não aceita arquivos
+PE externos nem aplicações Windows arbitrárias.
 
 ## 9. Restrições de segurança e suporte
 

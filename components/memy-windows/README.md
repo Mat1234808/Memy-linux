@@ -6,7 +6,7 @@ participa da compilação ou do boot da distribuição.
 
 ## Escopo inicial
 
-O primeiro protótipo será um carregador de executáveis PE x86-64. O escopo, as etapas e os
+O protótipo é um carregador de executáveis PE x86-64. O escopo, as etapas e os
 critérios de aceitação estão em [`../../docs/memy-windows/TDD.md`](../../docs/memy-windows/TDD.md).
 
 Esta pasta começa intencionalmente pequena. O protótipo usará Rust com Cargo e começará sem
@@ -20,9 +20,9 @@ As Etapas A a D estão implementadas em `src/lib.rs` e `src/inspect.rs`. `parse_
 cabeçalhos DOS, COFF, PE32+ x86-64, alinhamentos, intervalos e diretórios. `map_image` copia
 cabeçalhos e seções para um `Vec<u8>` zerado; `apply_relocations` aplica `DIR64` em uma base
 simulada; `inspect_imports_exports` lista imports e exports sem carregar DLLs ou resolver símbolos.
-Nas etapas A–D, o código PE não é executado nem recebe permissões executáveis. A alocação de imagem padrão é
-limitada a 256 MiB; `map_image_with_limit` permite ao chamador fornecer outro teto. Os testes usam
-fixtures PE sintéticas geradas no próprio código de teste.
+Nas etapas A–D, o código PE não é executado nem recebe permissões executáveis. A alocação de imagem
+padrão é limitada a 256 MiB; `map_image_with_limit` permite ao chamador fornecer outro teto. Os
+testes usam fixtures PE sintéticas geradas no próprio código de teste.
 
 Etapa E adiciona um runner Linux x86-64 opcional (`demo-execution`) para uma fixture PE própria
 que chama apenas `kernel32.dll!ExitProcess` redirecionado a um stub local. A execução ocorre em

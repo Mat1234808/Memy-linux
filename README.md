@@ -79,12 +79,16 @@ O QEMU mostra se a lógica de boot funciona. Ele **não** prova que uma placa-m�
 
 ## Memy Windows
 
-O trabalho começa por um protótipo de **PE Loader x86-64**, para interpretar e carregar
-executáveis Windows simples em um ambiente controlado. A primeira versão não pretende
-implementar Win32 completo, DirectX, drivers de kernel ou compatibilidade com anticheats.
-Consulte o [TDD v1.0](docs/memy-windows/TDD.md) para escopo, etapas e critérios de validação.
+O componente tem um protótipo de **PE Loader x86-64** com validação de cabeçalhos, mapeamento,
+relocations e inspeção de imports/exports. Também inclui uma demonstração de execução limitada a
+uma fixture própria, em processo auxiliar Linux x86-64. Isso não oferece compatibilidade geral
+com programas Windows nem implementa Win32 completo, DirectX ou drivers Windows. Consulte o
+[TDD v1.0](docs/memy-windows/TDD.md) para escopo, etapas e limitações.
 
-O componente fica em [`components/memy-windows/`](components/memy-windows/README.md) e deve
-ser compilável e testável de forma independente, usando Rust e Cargo no protótipo inicial.
+O componente fica em [`components/memy-windows/`](components/memy-windows/README.md) e é compilado
+e testado de forma independente, usando Rust e Cargo.
 Dependências só serão adicionadas aos perfis Linux após uma decisão futura de integração por
 pacotes. Compatibilidade técnica com um jogo também não significa suporte oficial de seu desenvolvedor.
+
+Registros históricos e de acompanhamento ficam em [`docs/project-notes/`](docs/project-notes/README.md);
+eles não fazem parte do produto nem substituem o TDD vigente.
