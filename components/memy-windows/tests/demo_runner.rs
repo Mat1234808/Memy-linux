@@ -12,6 +12,14 @@ fn run_probe(case: &str) -> Output {
 fn fixed_pe_fixture_exits_with_code_42() {
     let result = run_probe("exit42");
     assert_eq!(result.status.code(), Some(42));
+    assert_eq!(result.stdout, b"Memy Windows console API demo\n");
+}
+
+#[test]
+fn dynamic_loader_resolves_imports_in_a_different_order() {
+    let result = run_probe("dynamic-api");
+    assert_eq!(result.status.code(), Some(42));
+    assert_eq!(result.stdout, b"Memy Windows console API demo\n");
 }
 
 #[test]

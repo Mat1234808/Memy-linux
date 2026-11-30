@@ -1,8 +1,8 @@
 # Memy Windows — Technical Design Document
 
-**Versão:** 1.2
+**Versão:** 1.3
 
-**Estado:** Etapas A–E implementadas; Etapa F inclui indicação heurística de UPX, com validação funcional pendente
+**Estado:** Etapas A–E e G implementadas; Etapa F inclui indicação heurística de UPX, com validação funcional pendente
 
 **Escopo:** primeiro protótipo de PE Loader x86-64
 
@@ -43,7 +43,8 @@ dispositivos e serviços do sistema. O protótipo deve tornar esses limites expl
 
 - Implementação geral de Win32, NT APIs, `ntdll`, `kernelbase` ou `kernel32`.
 - Compatibilidade binária ampla ou execução de programas arbitrários.
-- DirectX, DXGI, Vulkan, áudio, entrada, COM ou .NET.
+- DirectX, DXGI, Vulkan, áudio, entrada e COM.
+- Implementação de .NET nesta versão do protótipo; o suporte está planejado para etapas posteriores.
 - Drivers Windows, WDM/KMDF, IRPs ou carregamento de drivers de kernel.
 - Easy Anti-Cheat, BattlEye, Vanguard, FACEIT ou qualquer tentativa de contornar controles.
 - Virtualização obrigatória ou execução de uma instalação Windows completa.
@@ -109,24 +110,26 @@ forwarders, limites de diretório, strings truncadas e índices inválidos.
 
 **Implementação limitada:**
 
-- Manter uma fixture PE de console x86-64 mínima criada no próprio projeto; sua instrução de
-  entrada também está registrada em assembly em `demo/exit42.S`. Ela chama somente
-  `kernel32.dll!ExitProcess` com o código `42`.
+- Manter uma fixture PE de console x86-64 mínima criada no próprio projeto. Ela chama
+  `kernel32.dll!GetStdHandle`, `WriteFile` e `ExitProcess`, imprime uma mensagem conhecida e
+  termina com o código `42`.
 - Executar o exemplo em um processo auxiliar Linux x86-64 iniciado pelo harness. O processo
   principal nunca mapeia memória executável nem transfere controle para o PE.
-- No auxiliar, validar e mapear somente a fixture incluída no projeto. Resolver apenas o par
-  exato `kernel32.dll!ExitProcess`, direcionando-o a um stub de teste que termina o processo Linux
-  com o mesmo código. Isso testa uma chamada de ABI e uma resolução controlada; não implementa nem
-  carrega `kernel32.dll`.
+- No auxiliar, validar e mapear somente a fixture incluída no projeto. Resolver imports por DLL e
+  nome, sem diferenciar maiúsculas/minúsculas, e preencher a IAT a partir dos descritores PE. O
+  registro inicial contém `GetStdHandle`, `WriteFile` e `ExitProcess` em `kernel32.dll`; isso não
+  implementa nem carrega `kernel32.dll`.
 - Preparar as páginas como leitura/escrita, copiar e ajustar os dados, depois aplicar permissões
   sem páginas simultaneamente graváveis e executáveis: cabeçalhos somente para leitura, código
   somente para leitura/execução e dados sem execução. O runner constrói e mapeia apenas a fixture
   conhecida, com essas três páginas e permissões definidas.
 - Antes de chamar o entry point no processo auxiliar, ativar `no_new_privs`, limites de CPU, memória
-  virtual e core dump, mais um filtro seccomp que permita apenas encerrar o processo. O pai aplica
+  virtual e core dump, mais um filtro seccomp que permita escrever somente em stdout/stderr e
+  encerrar o processo. O pai aplica
   um timeout de parede e encerra o auxiliar se ele exceder o tempo. Limites implementados: CPU
-  soft 1 s/hard 2 s, memória virtual 256 MiB e timeout geral 3 s (o caso de timeout usa 200 ms).
-- Usar o código de saída `42` como resultado conhecido. Não passar caminhos nem arquivos fornecidos
+  soft 1 s/hard 2 s, memória virtual 256 MiB e timeout geral 3 s (200 ms para o teste de timeout,
+  10 s para o teste de limite de CPU, para tolerar host ocupado).
+- Usar a mensagem impressa e o código de saída `42` como resultados conhecidos. Não passar caminhos nem arquivos fornecidos
   pelo usuário ao auxiliar; a demonstração executa apenas a fixture própria do projeto.
 - Manter qualquer API Linux e código `unsafe` em um pacote/binário auxiliar restrito a Linux
   x86-64. Uma dependência pequena de FFI pode ser necessária ali; o parser e o mapeador continuam
@@ -136,7 +139,7 @@ O filtro seccomp depende do suporte do kernel e de `no_new_privs`; os limites de
 virtual são recursos Linux distintos. A implementação usa essas medidas como contenção de uma
 fixture controlada, não como uma sandbox aprovada para executar executáveis PE arbitrários.
 
-**Pronto quando:** a fixture termina com código 42 no processo auxiliar; um import diferente é
+**Pronto quando:** a fixture imprime a mensagem esperada e termina com código 42 no processo auxiliar; um import diferente é
 recusado antes da transferência de controle; uma falha ou timeout termina somente o auxiliar; e
 os testes confirmam que o processo principal continua ativo. Compatibilidade com programas
 Windows reais permanece fora do que esta demonstração prova.
@@ -144,8 +147,9 @@ Windows reais permanece fora do que esta demonstração prova.
 O runner está em `components/memy-windows/` atrás da feature opcional `demo-execution`, e só
 compila em Linux x86-64. A fixture assembly versionada está em `demo/exit42.S`; os bytes PE
 sintéticos determinísticos são montados pelo runner para exercitar também falha, loop, syscall
-bloqueada e import desconhecido. Para validar, use `cargo test --offline --features demo-execution`.
-Os seis testes da demonstração e os 29 testes do parser devem passar. Sem a feature, o parser
+bloqueada e import desconhecido. Para validar, use `cargo test --offline --features demo-execution -- --test-threads=1`.
+Os dois testes unitários do registro, os sete testes da demonstração e os 29 testes do parser
+passam com `--test-threads=1`. Sem a feature, o parser
 continua sem código de execução e sem dependências externas.
 
 ### Etapa F — inspetor estático de arquivos PE
@@ -165,6 +169,37 @@ continua sem código de execução e sem dependências externas.
 controlado para formato malformado ou não suportado, limita arquivos grandes, identifica pistas
 comuns de UPX sem tratá-las como prova e nunca executa código.
 Esta etapa é um utilitário de inspeção, não amplia a compatibilidade de execução Windows.
+
+### Etapa G — APIs genéricas de console
+
+- Manter um registro de APIs consultado pelo par DLL/símbolo e resolver cada entrada nas posições
+  reais da IAT indicadas pelos descritores de importação PE.
+- Oferecer `GetStdHandle`, `WriteFile` e `ExitProcess`; validar os limites do buffer e restringir a
+  escrita a stdout/stderr.
+- Oferecer `LoadLibraryA` e `GetProcAddress` para `kernel32.dll` simulada e símbolos conhecidos,
+  validando os nomes dentro da imagem. A fixture dinâmica importa as funções em ordem diferente e
+  obtém as três APIs de console pelo nome em runtime.
+- Rejeitar importações não suportadas antes de chamar o entry point. A fixture permanece interna;
+  esta etapa não habilita a execução de PEs fornecidos pelo usuário.
+- Manter processo auxiliar, limites, permissões W^X e filtro seccomp permitindo apenas escrita em
+  stdout/stderr e `exit_group`.
+
+**Pronto quando:** a fixture imprime exatamente a mensagem esperada, retorna código 42, imports
+desconhecidos são rejeitados antes da execução e a resolução não depende de um RVA fixo da IAT.
+Isso inicia uma camada reaproveitável de APIs, sem prometer compatibilidade geral.
+
+### Etapas futuras — interface gráfica e .NET
+
+- Validar um aplicativo de console em .NET 10 LTS, reutilizando um runtime compatível e encaminhando
+  P/Invoke às APIs implementadas pelo Memy.
+- Criar uma ponte gráfica e testar WinForms; avaliar WPF depois.
+- Avaliar .NET Framework 4.x com runtime existente compatível e registrar limitações de APIs e UI;
+  não presumir compatibilidade completa.
+- Por último, testar instaladores EXE comuns e MSI em ambiente isolado. Instaladores de drivers
+  ficam fora do escopo.
+
+Cada etapa só será considerada suportada nos cenários efetivamente validados. .NET e interfaces
+gráficas fazem parte do escopo futuro, não da implementação atual.
 
 ## 6. Interface implementada
 

@@ -4,7 +4,7 @@ Este arquivo registra o contexto e o progresso das tarefas neste repositório pa
 
 > **Nota de estado (29/11/2026):** os registros abaixo são cronológicos; entradas antigas descrevem
 > o estado que existia naquele momento e podem ter sido superadas. O estado atual é: Memy Windows
-> Etapas A–E implementadas; Etapa E é uma demonstração fixa, Linux x86-64, com feature opcional.
+> Etapas A–E e G implementadas; execução permanece limitada a fixtures de demonstração em Linux x86-64, com feature opcional.
 > Documentação técnica: [`../memy-windows/TDD.md`](../memy-windows/TDD.md). A memória contém
 > histórico, não é especificação do produto.
 
@@ -42,8 +42,8 @@ Este arquivo registra o contexto e o progresso das tarefas neste repositório pa
 ### Estado atual — 29/11/2026
 
 - Etapas A–D: parser PE x86-64, mapeamento em buffer, relocations `DIR64` e inspeção de imports/exports; 29 testes.
-- Etapa E: runner opcional `demo-execution`, exclusivo de Linux x86-64; só executa fixture própria e fixa, em processo auxiliar. O import permitido é `kernel32.dll!ExitProcess`, ligado a um stub local que encerra o auxiliar com código 42. O runner aplica W^X, limites CPU/memória/core, `no_new_privs`, seccomp e timeout do processo pai. Não aceita PE externo e não é uma sandbox geral.
-- Validação: `cargo test --offline` (29 testes), `cargo test --offline --features demo-execution` (29 testes do parser + 6 da demonstração), `cargo fmt --check` e `cargo clippy --offline --all-targets --all-features -- -D warnings` passaram com Rust/Cargo 1.100.1.
+- Etapa E/G: runner opcional `demo-execution`, exclusivo de Linux x86-64; só executa fixtures próprias e fixas, em processo auxiliar. Resolve `GetStdHandle`, `WriteFile` e `ExitProcess` para os RVAs de IAT indicados nos descritores PE. A segunda fixture importa APIs em ordem diferente e obtém essas funções via `LoadLibraryA`/`GetProcAddress` simulados. Ambas imprimem mensagem e retornam código 42. O runner aplica W^X, limites CPU/memória/core, `no_new_privs`, seccomp restrito a `write` em stdout/stderr e `exit_group`, e timeout do processo pai. Não aceita PE externo e não é uma sandbox geral.
+- Validação mais recente: `cargo fmt --check`, `cargo test --offline --features demo-execution -- --test-threads=1` (29 testes do parser, 2 unitários do runner e 7 testes de integração da demonstração) e Clippy passam.
 - Commit publicado: `99e8fe1` (`Add isolated PE execution demo`). Documentação técnica atualizada em `docs/memy-windows/TDD.md` e `components/memy-windows/README.md`.
 - Organização: documentos de acompanhamento foram movidos para `docs/project-notes/`; não fazem parte do código ou da documentação de entrega do componente.
 
@@ -84,3 +84,12 @@ Este arquivo registra o contexto e o progresso das tarefas neste repositório pa
 - Implementado no `memy-pe-inspect`: combina nomes de seção `UPX0`/`UPX1` com a forma virtual-only típica de `UPX0`, e também procura a assinatura textual `UPX!`. Um indicador isolado gera aviso inconclusivo; combinações geram aviso de sinais compatíveis com UPX.
 - O aviso explica que imports observados podem estar incompletos se código/API for carregado durante a descompactação. A ferramenta permanece estática: não descompacta, não executa e não conclui se o arquivo é seguro ou malicioso. Os indicadores foram baseados em referências do projeto UPX já registradas acima.
 - Atualizados o TDD para v1.2 e os READMEs. Validação funcional com o Rufus pendente; não foram executados testes.
+
+### Memy Windows — APIs de console e roadmap .NET (29/11/2026)
+
+- O escopo foi atualizado após decisão do usuário: avaliar .NET 10 primeiro e .NET Framework 4.x depois, reutilizando runtimes compatíveis; WinForms antes de WPF; MSI e instaladores EXE comuns numa etapa posterior. Instaladores de drivers continuam fora do escopo. Isso é roadmap, sem alegação de suporte atual.
+- A fixture interna do runner chama `GetStdHandle`, `WriteFile` e `ExitProcess`. O registro inicial procura DLL e símbolo sem diferenciar maiúsculas/minúsculas; o binder percorre descritores PE e escreve os stubs nos RVAs da IAT encontrados, sem endereço IAT fixo.
+- Adicionadas `LoadLibraryA` e `GetProcAddress` limitadas à DLL simulada `kernel32.dll` e às APIs registradas. Uma fixture adicional importa essas funções em ordem diferente e resolve as funções de console durante a execução.
+- O stub `WriteFile` só aceita o buffer dentro da imagem mapeada, até 4096 bytes, handle de saída padrão e escrita em stdout/stderr. Seccomp permite somente `write` para fd 1 ou 2 e `exit_group`. Import não suportado é rejeitado antes do entry point. A execução segue limitada à fixture do projeto, não a arquivos PE arbitrários.
+- A demonstração valida a mensagem exata e o código de saída 42 nas fixtures estática e dinâmica; testes de registro cobrem correspondência sem distinção de caixa e rejeição de módulo/símbolo desconhecido.
+- Atualizados `docs/memy-windows/TDD.md` para v1.3 e o README do componente. `cargo fmt --check`, `cargo test --offline --features demo-execution -- --test-threads=1` (29 testes do parser, 2 unitários do runner e 7 testes da demonstração) e Clippy passaram. Ainda não há janelas ou runtime .NET.

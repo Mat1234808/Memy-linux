@@ -24,10 +24,14 @@ Nas etapas A–D, o código PE não é executado nem recebe permissões executá
 padrão é limitada a 256 MiB; `map_image_with_limit` permite ao chamador fornecer outro teto. Os
 testes usam fixtures PE sintéticas geradas no próprio código de teste.
 
-Etapa E adiciona um runner Linux x86-64 opcional (`demo-execution`) para uma fixture PE própria
-que chama apenas `kernel32.dll!ExitProcess` redirecionado a um stub local. A execução ocorre em
-processo auxiliar com permissões W^X, limites de recursos e seccomp. Não recebe arquivos externos
-e não é uma sandbox para programas Windows arbitrários. Confira os detalhes e limites no TDD.
+Etapa E adiciona um runner Linux x86-64 opcional (`demo-execution`) para uma fixture PE própria.
+A etapa G amplia essa fixture com `GetStdHandle`, `WriteFile` e `ExitProcess`, resolvidos por DLL
+e nome e ligados às posições da IAT descritas pelo PE. Também inclui `LoadLibraryA` e
+`GetProcAddress` para a DLL simulada; outra fixture carrega as APIs em ordem diferente durante a
+execução. A demonstração imprime uma mensagem em stdout. A
+execução ocorre em processo auxiliar com permissões W^X, limites de recursos e seccomp. Não recebe
+arquivos externos e não é uma sandbox para programas Windows arbitrários. Confira os detalhes e
+limites no TDD.
 
 Etapa F adiciona `memy-pe-inspect`, um utilitário de leitura estática para arquivos PE32+ x86-64.
 Ele lista cabeçalhos, seções, imports e exports; limita a entrada a 256 MiB e não executa o arquivo.
@@ -35,13 +39,17 @@ Pistas comuns de UPX geram um aviso de identificação provável e de que os imp
 incompletos; o inspetor não descompacta o arquivo. Para usar:
 `cargo run --offline --bin memy-pe-inspect -- /caminho/arquivo.exe`.
 
+O roadmap futuro inclui .NET 10, .NET Framework 4.x, WinForms, WPF e instaladores comuns, todos
+ainda não implementados e sujeitos a validação por cenário.
+
 Com Rust 2024 instalado, compile o inspetor a partir desta pasta com
 `cargo run --offline --bin memy-pe-inspect -- /caminho/arquivo.exe`. Para rodar os testes do parser,
 use `cargo test`.
-Para incluir a demonstração Linux x86-64, use `cargo test --offline --features demo-execution`.
-Validação anterior à Etapa F: 29 testes do parser e seis testes da demonstração passaram;
-`cargo fmt --check` e `cargo clippy --offline --all-targets --all-features -- -D warnings`
-também passaram, usando rustc/cargo 1.100.1.
+Para incluir a demonstração Linux x86-64, use `cargo test --offline --features demo-execution -- --test-threads=1`.
+Validação mais recente: 29 testes do parser, 2 testes unitários do registro de APIs e 7 testes da
+demonstração passaram; `cargo fmt --check` e `cargo clippy --offline --all-targets --all-features -- -D warnings`
+também passaram. Rode os testes da demonstração sequencialmente para evitar interferência nos
+limites de CPU.
 
 ## Limites e segurança
 
