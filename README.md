@@ -146,7 +146,7 @@ relocations e inspeção de imports/exports. Também inclui uma demonstração d
 uma fixture própria, em processo auxiliar Linux x86-64. Isso não oferece compatibilidade geral
 com programas Windows nem implementa Win32 completo, DirectX ou drivers Windows. O utilitário
 `memy-pe-inspect` permite inspecionar estaticamente arquivos PE sem executá-los. Consulte o
-[TDD v1.1](docs/memy-windows/TDD.md) para escopo, etapas e limitações.
+[TDD v1.2](docs/memy-windows/TDD.md) para escopo, etapas e limitações.
 
 O componente fica em [`components/memy-windows/`](components/memy-windows/README.md) e é compilado
 e testado de forma independente, usando Rust e Cargo.

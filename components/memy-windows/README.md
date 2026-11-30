@@ -31,7 +31,9 @@ e não é uma sandbox para programas Windows arbitrários. Confira os detalhes e
 
 Etapa F adiciona `memy-pe-inspect`, um utilitário de leitura estática para arquivos PE32+ x86-64.
 Ele lista cabeçalhos, seções, imports e exports; limita a entrada a 256 MiB e não executa o arquivo.
-Para usar: `cargo run --offline --bin memy-pe-inspect -- /caminho/arquivo.exe`.
+Pistas comuns de UPX geram um aviso de identificação provável e de que os imports podem estar
+incompletos; o inspetor não descompacta o arquivo. Para usar:
+`cargo run --offline --bin memy-pe-inspect -- /caminho/arquivo.exe`.
 
 Com Rust 2024 instalado, compile o inspetor a partir desta pasta com
 `cargo run --offline --bin memy-pe-inspect -- /caminho/arquivo.exe`. Para rodar os testes do parser,

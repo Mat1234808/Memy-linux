@@ -1,8 +1,8 @@
 # Memy Windows — Technical Design Document
 
-**Versão:** 1.1
+**Versão:** 1.2
 
-**Estado:** Etapas A–E implementadas; Etapa F implementada, com validação funcional pendente
+**Estado:** Etapas A–E implementadas; Etapa F inclui indicação heurística de UPX, com validação funcional pendente
 
 **Escopo:** primeiro protótipo de PE Loader x86-64
 
@@ -155,11 +155,15 @@ continua sem código de execução e sem dependências externas.
 - Exibir base preferida, RVA do entry point, tamanho da imagem, seções, módulos/imports e exports.
 - Limitar a entrada a 256 MiB, a imagem mapeada ao teto já existente de 256 MiB e a saída a 200
   módulos/imports e 200 exports. Recusar outros formatos por meio dos validadores já existentes.
+- Se nomes de seção (`UPX0`/`UPX1`/`UPX2`), estrutura de seções ou a assinatura `UPX!` indicarem
+  UPX, avisar que isso é heurístico e que os imports visíveis podem estar incompletos. Não afirmar
+  que o arquivo é seguro ou malicioso.
 - Manter o binário sem dependências externas e sem FFI, permissões executáveis, resolução de DLLs
-  ou integração com o runner da Etapa E.
+  descompactação automática ou integração com o runner da Etapa E.
 
 **Pronto quando:** a ferramenta produz um resumo legível para um PE suportado, retorna erro
-controlado para formato malformado ou não suportado, limita arquivos grandes e nunca executa código.
+controlado para formato malformado ou não suportado, limita arquivos grandes, identifica pistas
+comuns de UPX sem tratá-las como prova e nunca executa código.
 Esta etapa é um utilitário de inspeção, não amplia a compatibilidade de execução Windows.
 
 ## 6. Interface implementada

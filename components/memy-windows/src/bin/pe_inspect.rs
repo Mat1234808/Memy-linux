@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process;
 
 use memy_pe_loader::{
-    ExportTarget, ImportedSymbol, MAX_MAPPED_IMAGE_SIZE, inspect_imports_exports,
+    ExportTarget, ImportedSymbol, MAX_MAPPED_IMAGE_SIZE, SectionHeader, inspect_imports_exports,
     map_image_with_limit,
 };
 
@@ -49,11 +49,15 @@ fn inspect_file(path: &Path) -> Result<(), String> {
     println!("Tamanho da imagem: {} bytes", image.headers.size_of_image);
     println!("Seções: {}", image.headers.sections.len());
     for section in &image.headers.sections {
-        let name_end = section.name.iter().position(|byte| *byte == 0).unwrap_or(8);
-        let name = String::from_utf8_lossy(&section.name[..name_end]);
+        let name = section_name(section);
         println!(
             "  {name:<8} RVA 0x{:08x}  arquivo {} bytes  flags 0x{:08x}",
             section.virtual_address, section.raw_size, section.characteristics
+        );
+    }
+    if let Some(hint) = detect_upx(&bytes, &image.headers.sections) {
+        println!(
+            "Aviso: {hint}. Os imports listados podem estar incompletos se o programa descompactar código em tempo de execução."
         );
     }
 
@@ -114,6 +118,43 @@ fn inspect_file(path: &Path) -> Result<(), String> {
 
     println!("\nInspeção estática: nenhum código do arquivo foi executado.");
     Ok(())
+}
+
+fn section_name(section: &SectionHeader) -> String {
+    let end = section
+        .name
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(section.name.len());
+    String::from_utf8_lossy(&section.name[..end]).into_owned()
+}
+
+fn detect_upx(bytes: &[u8], sections: &[SectionHeader]) -> Option<&'static str> {
+    let has_upx0 = sections
+        .iter()
+        .any(|section| section_name(section) == "UPX0");
+    let has_upx1 = sections
+        .iter()
+        .any(|section| section_name(section) == "UPX1");
+    let has_upx2 = sections
+        .iter()
+        .any(|section| section_name(section) == "UPX2");
+    let upx0_is_virtual_only = sections.iter().any(|section| {
+        section_name(section) == "UPX0" && section.raw_size == 0 && section.virtual_size > 0
+    });
+    let has_upx_marker = bytes.windows(4).any(|window| window == b"UPX!");
+
+    let has_upx_section = has_upx0 || has_upx1 || has_upx2;
+    let section_pair_matches_layout = has_upx0 && has_upx1 && upx0_is_virtual_only;
+    let marker_matches_section = has_upx_marker && has_upx_section;
+
+    if section_pair_matches_layout || marker_matches_section {
+        Some("há sinais compatíveis com compactação UPX")
+    } else if has_upx_section || has_upx_marker {
+        Some("há um sinal isolado associado ao UPX; a identificação é inconclusiva")
+    } else {
+        None
+    }
 }
 
 fn read_bounded_file(path: &Path) -> Result<Vec<u8>, String> {
