@@ -144,8 +144,9 @@ O QEMU mostra se a lógica de boot funciona. Ele **não** prova que uma placa-m�
 O componente tem um protótipo de **PE Loader x86-64** com validação de cabeçalhos, mapeamento,
 relocations e inspeção de imports/exports. Também inclui uma demonstração de execução limitada a
 uma fixture própria, em processo auxiliar Linux x86-64. Isso não oferece compatibilidade geral
-com programas Windows nem implementa Win32 completo, DirectX ou drivers Windows. Consulte o
-[TDD v1.0](docs/memy-windows/TDD.md) para escopo, etapas e limitações.
+com programas Windows nem implementa Win32 completo, DirectX ou drivers Windows. O utilitário
+`memy-pe-inspect` permite inspecionar estaticamente arquivos PE sem executá-los. Consulte o
+[TDD v1.1](docs/memy-windows/TDD.md) para escopo, etapas e limitações.
 
 O componente fica em [`components/memy-windows/`](components/memy-windows/README.md) e é compilado
 e testado de forma independente, usando Rust e Cargo.

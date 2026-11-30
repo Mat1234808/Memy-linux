@@ -17,6 +17,10 @@ name = "memy-pe-demo-runner"
 path = "src/bin/demo_runner.rs"
 required-features = ["demo-execution"]
 
+[[bin]]
+name = "memy-pe-inspect"
+path = "src/bin/pe_inspect.rs"
+
 [[test]]
 name = "demo_runner"
 path = "tests/demo_runner.rs"

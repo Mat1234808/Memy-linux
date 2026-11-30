@@ -1,8 +1,8 @@
 # Memy Windows — Technical Design Document
 
-**Versão:** 1.0
+**Versão:** 1.1
 
-**Estado:** Etapas A–E implementadas; Etapa E é somente uma demonstração fixa e isolada
+**Estado:** Etapas A–E implementadas; Etapa F implementada, com validação funcional pendente
 
 **Escopo:** primeiro protótipo de PE Loader x86-64
 
@@ -148,16 +148,32 @@ bloqueada e import desconhecido. Para validar, use `cargo test --offline --featu
 Os seis testes da demonstração e os 29 testes do parser devem passar. Sem a feature, o parser
 continua sem código de execução e sem dependências externas.
 
-## 6. Interface conceitual
+### Etapa F — inspetor estático de arquivos PE
 
-A API pública ainda será definida durante a implementação. Conceitualmente, o componente deve
-separar estas operações:
+- Fornecer o binário `memy-pe-inspect <arquivo>` para analisar arquivos PE32+ x86-64 fora das
+  fixtures, sem executar o conteúdo nem alterar o arquivo.
+- Exibir base preferida, RVA do entry point, tamanho da imagem, seções, módulos/imports e exports.
+- Limitar a entrada a 256 MiB, a imagem mapeada ao teto já existente de 256 MiB e a saída a 200
+  módulos/imports e 200 exports. Recusar outros formatos por meio dos validadores já existentes.
+- Manter o binário sem dependências externas e sem FFI, permissões executáveis, resolução de DLLs
+  ou integração com o runner da Etapa E.
+
+**Pronto quando:** a ferramenta produz um resumo legível para um PE suportado, retorna erro
+controlado para formato malformado ou não suportado, limita arquivos grandes e nunca executa código.
+Esta etapa é um utilitário de inspeção, não amplia a compatibilidade de execução Windows.
+
+## 6. Interface implementada
+
+As operações públicas do componente são:
 
 1. `parse`: bytes PE para metadados validados.
 2. `map_image`: metadados e bytes para uma imagem em buffer.
 3. `apply_relocations`: imagem e endereço-base para imagem relocada.
 4. `inspect_imports_exports`: diretórios para dados estruturados.
 5. `execute_demo`: responsabilidade exclusiva do harness da etapa E.
+
+O binário `memy-pe-inspect` usa as quatro primeiras operações de forma somente leitura; não é uma
+API de execução. O runner da Etapa E permanece separado, opcional e restrito à fixture do projeto.
 
 Erros devem ser retornados como resultados explícitos com contexto (por exemplo, campo inválido
 ou intervalo fora do arquivo), sem depender de panic, assert para entrada externa ou término do

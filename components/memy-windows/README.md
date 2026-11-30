@@ -29,11 +29,17 @@ que chama apenas `kernel32.dll!ExitProcess` redirecionado a um stub local. A exe
 processo auxiliar com permissões W^X, limites de recursos e seccomp. Não recebe arquivos externos
 e não é uma sandbox para programas Windows arbitrários. Confira os detalhes e limites no TDD.
 
-Com Rust 2024 instalado, compile e rode os testes do parser a partir desta pasta com `cargo test`.
+Etapa F adiciona `memy-pe-inspect`, um utilitário de leitura estática para arquivos PE32+ x86-64.
+Ele lista cabeçalhos, seções, imports e exports; limita a entrada a 256 MiB e não executa o arquivo.
+Para usar: `cargo run --offline --bin memy-pe-inspect -- /caminho/arquivo.exe`.
+
+Com Rust 2024 instalado, compile o inspetor a partir desta pasta com
+`cargo run --offline --bin memy-pe-inspect -- /caminho/arquivo.exe`. Para rodar os testes do parser,
+use `cargo test`.
 Para incluir a demonstração Linux x86-64, use `cargo test --offline --features demo-execution`.
-Validação atual: 29 testes do parser e seis testes da demonstração passaram; `cargo fmt --check`
-e `cargo clippy --offline --all-targets --all-features -- -D warnings` também passaram, usando
-rustc/cargo 1.100.1.
+Validação anterior à Etapa F: 29 testes do parser e seis testes da demonstração passaram;
+`cargo fmt --check` e `cargo clippy --offline --all-targets --all-features -- -D warnings`
+também passaram, usando rustc/cargo 1.100.1.
 
 ## Limites e segurança
 
