@@ -1,0 +1,251 @@
+#!/bin/bash
+# memy-install — instalador do Memy Linux. Roda no ambiente live da ISO.
+#
+# Instala os TRÊS perfis (amd64, i686, retro) num disco, com o layout do make-disk.sh.
+#
+# Uso:  memy-install [--auto]
+# Modo automático (testes): parâmetros no comando do kernel, todos com prefixo memy.
+#   memy.auto=1  memy.disk=/dev/sdX  memy.password=SENHA  memy.hostname=NOME  memy.yes=1
+#   memy.keymap=br-abnt2  memy.poweroff=1
+
+set -uo pipefail
+
+MEDIUM="${MEMY_MEDIUM:-/run/live/medium}"
+PAYLOAD="$MEDIUM/memy"
+WORK=/mnt/memy-install
+MEMY_USER=user
+MEMY_UID=1000
+
+# Layout (o mesmo do make-disk.sh)
+MIB=2048
+GIB=$((1024 * MIB))
+BOOT_S=$((480 * MIB))
+AMD64_S=$((10 * GIB))
+I686_S=$((6 * GIB))
+RETRO_S=$((4 * GIB))
+NEEDED_S=$((MIB + BOOT_S + AMD64_S + I686_S + RETRO_S + 1 * GIB + 4 * MIB))
+COMPAT_FEATURES="^metadata_csum,^64bit,^orphan_file"
+
+AUTO=0
+[ "${1:-}" = "--auto" ] && AUTO=1
+# barra de progresso só no modo interativo (no automático ela enche o log)
+RSYNC_PROGRESS=()
+[ "$AUTO" = 1 ] || RSYNC_PROGRESS=(--info=progress2 --no-inc-recursive)
+
+cmdline_get() {   # cmdline_get nome  -> valor de memy.nome=valor
+    local t
+    for t in $(cat /proc/cmdline); do
+        case "$t" in "memy.$1="*) echo "${t#memy.$1=}"; return 0 ;; esac
+    done
+    return 1
+}
+
+say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
+warn() { printf '\033[33m!!! %s\033[0m\n' "$*" >&2; }
+die()  { printf '\033[31mERRO: %s\033[0m\n' "$*" >&2; [ "$AUTO" = 1 ] && sleep 5; exit 1; }
+
+cleanup() {
+    set +e
+    sync
+    local d
+    for d in "$WORK"/src-* "$WORK"/dst-*; do
+        [ -d "$d" ] && umount -R "$d" 2>/dev/null
+    done
+    rmdir "$WORK"/* "$WORK" 2>/dev/null
+}
+trap cleanup EXIT
+
+[ "$(id -u)" -eq 0 ] || die "rode como root"
+[ -d "$PAYLOAD" ] || die "não achei $PAYLOAD (a mídia de instalação não está montada)"
+for c in sfdisk mke2fs rsync openssl lsblk findmnt gzip dd wipefs; do
+    command -v "$c" >/dev/null || die "falta o comando: $c"
+done
+
+KEYMAP="$(cmdline_get keymap || echo br-abnt2)"
+[ "$AUTO" = 1 ] || loadkeys "$KEYMAP" 2>/dev/null || true
+
+clear 2>/dev/null || true
+say "Memy Linux — instalador (versão $(cat "$PAYLOAD/VERSION" 2>/dev/null || echo ?))"
+cat <<EOF
+Instala os três perfis (amd64, i686 e retro) num disco que você poderá levar de
+um computador para outro. O disco escolhido será APAGADO por inteiro.
+Disco mínimo: $((NEEDED_S / GIB + 1)) GiB. O boot é por BIOS/CSM (UEFI ainda não).
+EOF
+
+# ---------------------------------------------------------------- 1. disco de destino
+live_src="$(findmnt -no SOURCE "$MEDIUM" 2>/dev/null || true)"
+live_disk=""
+if [ -n "$live_src" ] && [ -b "$live_src" ]; then
+    pk="$(lsblk -no PKNAME "$live_src" 2>/dev/null | head -1)"
+    if [ -n "$pk" ]; then live_disk="/dev/$pk"; else live_disk="$live_src"; fi
+fi
+
+declare -a D_NAME D_DESC D_OK
+n=0
+while read -r line; do
+    NAME="" SIZE=0 TYPE="" RO=0 MODEL="" TRAN="" RM=0
+    eval "$line"
+    [ "$TYPE" = "disk" ] || continue
+    [ "$RO" = "0" ] || continue
+    [ "$NAME" = "$live_disk" ] && continue
+    n=$((n + 1))
+    D_NAME[n]="$NAME"
+    D_DESC[n]="$(numfmt --to=iec "$SIZE") ${MODEL:-?} ${TRAN:-}$([ "$RM" = 1 ] && echo ' (removível)')"
+    if [ $((SIZE / 512)) -ge "$NEEDED_S" ]; then D_OK[n]=1; else D_OK[n]=0; fi
+done < <(lsblk -dnpbP -o NAME,SIZE,TYPE,RO,MODEL,TRAN,RM 2>/dev/null)
+
+[ "$n" -gt 0 ] || die "nenhum disco encontrado"
+
+DISK=""
+if [ "$AUTO" = 1 ]; then
+    DISK="$(cmdline_get disk)" || die "modo automático sem memy.disk="
+else
+    say "Discos disponíveis"
+    for i in $(seq 1 "$n"); do
+        tag=""; [ "${D_OK[$i]}" = 1 ] || tag="  <-- pequeno demais"
+        printf '  [%d] %-12s %s%s\n' "$i" "${D_NAME[$i]}" "${D_DESC[$i]}" "$tag"
+    done
+    while :; do
+        read -r -p "Número do disco de destino (0 cancela): " c
+        [ "$c" = "0" ] && { echo "cancelado."; exit 0; }
+        if [[ "$c" =~ ^[0-9]+$ ]] && [ "$c" -ge 1 ] && [ "$c" -le "$n" ]; then
+            [ "${D_OK[$c]}" = 1 ] && { DISK="${D_NAME[$c]}"; break; }
+            warn "esse disco não comporta os três perfis"
+        fi
+    done
+fi
+[ -b "$DISK" ] || die "$DISK não é um dispositivo de bloco"
+[ "$DISK" = "$live_disk" ] && die "$DISK é a mídia de instalação"
+DISK_S="$(blockdev --getsz "$DISK")"
+[ "$DISK_S" -ge "$NEEDED_S" ] || die "$DISK é pequeno: precisa de pelo menos $((NEEDED_S / GIB + 1)) GiB"
+if grep -q "^$DISK" /proc/mounts; then die "$DISK tem partições montadas"; fi
+
+# ---------------------------------------------------------------- 2. configuração
+PASS=""; HOSTN=""
+if [ "$AUTO" = 1 ]; then
+    PASS="$(cmdline_get password || echo '')"
+    HOSTN="$(cmdline_get hostname || echo memy)"
+    [ -n "$PASS" ] || die "modo automático sem memy.password="
+else
+    say "Configuração"
+    while :; do
+        read -r -p "Nome do computador [memy]: " HOSTN
+        HOSTN="${HOSTN:-memy}"
+        [[ "$HOSTN" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] && break
+        warn "use só letras, números e hífen (até 63 caracteres)"
+    done
+    echo "Senha do usuário '$MEMY_USER' (também vale para sudo):"
+    while :; do
+        read -r -s -p "  nova senha: " P1; echo
+        read -r -s -p "  repita: " P2; echo
+        [ -n "$P1" ] && [ "${#P1}" -ge 6 ] || { warn "mínimo de 6 caracteres"; continue; }
+        [ "$P1" = "$P2" ] || { warn "as senhas não conferem"; continue; }
+        PASS="$P1"; break
+    done
+fi
+[[ "$HOSTN" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] || die "nome de computador inválido: $HOSTN"
+
+say "Resumo"
+echo "  Disco ........ $DISK ($(numfmt --to=iec $((DISK_S * 512))))"
+echo "  Perfis ....... $(cd "$PAYLOAD" && ls -1 *.squashfs 2>/dev/null | sed 's/.squashfs//' | tr '\n' ' ')"
+echo "  Computador ... $HOSTN"
+echo "  Usuário ...... $MEMY_USER"
+if [ "$AUTO" = 1 ] && [ "$(cmdline_get yes || echo 0)" = 1 ]; then
+    :
+elif [ "$AUTO" = 1 ]; then
+    die "modo automático exige memy.yes=1"
+else
+    echo
+    warn "TODOS os dados de $DISK serão apagados."
+    read -r -p "Digite APAGAR para continuar: " ans
+    [ "$ans" = "APAGAR" ] || { echo "cancelado."; exit 0; }
+fi
+
+# ---------------------------------------------------------------- 3. particionamento
+say "Particionando $DISK"
+wipefs -a "$DISK" >/dev/null 2>&1
+sfdisk --wipe always "$DISK" >/dev/null <<EOF || die "falha no sfdisk"
+label: dos
+unit: sectors
+$MIB,$BOOT_S,83,*
+,$AMD64_S,83
+,$I686_S,83
+,,5
+,$RETRO_S,83
+,,83
+EOF
+udevadm settle 2>/dev/null || true
+part() { if [[ "$DISK" =~ [0-9]$ ]]; then echo "${DISK}p$1"; else echo "${DISK}$1"; fi; }
+for k in 1 2 3 5 6; do
+    for _ in $(seq 1 30); do [ -b "$(part "$k")" ] && break; sleep 0.5; partx -u "$DISK" 2>/dev/null || true; done
+    [ -b "$(part "$k")" ] || die "a partição $k não apareceu"
+done
+
+# ---------------------------------------------------------------- 4. formatação e /boot
+say "Formatando"
+[ -f "$PAYLOAD/boot.img.gz" ] || die "falta $PAYLOAD/boot.img.gz"
+gzip -dc "$PAYLOAD/boot.img.gz" | dd of="$(part 1)" bs=4M conv=fsync status=none || die "falha ao gravar a partição de boot"
+e2fsck -fn "$(part 1)" >/dev/null 2>&1 || warn "e2fsck reportou algo na partição de boot (veja depois)"
+mke2fs -q -F -t ext4 -L root-amd64 "$(part 2)"                        || die "mke2fs amd64"
+mke2fs -q -F -t ext4 -O "$COMPAT_FEATURES" -L root-i686  "$(part 3)"  || die "mke2fs i686"
+mke2fs -q -F -t ext4 -O "$COMPAT_FEATURES" -L root-retro "$(part 5)"  || die "mke2fs retro"
+mke2fs -q -F -t ext4 -O "$COMPAT_FEATURES" -L dados      "$(part 6)"  || die "mke2fs dados"
+
+# MBR com o código do syslinux (o sfdisk zera essa área)
+[ -f "$PAYLOAD/mbr.bin" ] || die "falta $PAYLOAD/mbr.bin"
+dd if="$PAYLOAD/mbr.bin" of="$DISK" bs=440 count=1 conv=notrunc status=none || die "falha ao gravar o MBR"
+
+# ---------------------------------------------------------------- 5. perfis
+mkdir -p "$WORK"
+declare -A PART=( [amd64]=2 [i686]=3 [retro]=5 )
+HASH="$(printf '%s' "$PASS" | openssl passwd -6 -stdin)" || die "falha ao gerar o hash da senha"
+LASTCHG=$(( $(date +%s) / 86400 ))
+
+for p in amd64 i686 retro; do
+    sq="$PAYLOAD/$p.squashfs"
+    if [ ! -f "$sq" ]; then warn "a ISO não traz o perfil $p; a partição fica vazia"; continue; fi
+    say "Instalando o perfil $p"
+    mkdir -p "$WORK/src-$p" "$WORK/dst-$p"
+    mount -t squashfs -o ro,loop "$sq" "$WORK/src-$p"   || die "não consegui montar $sq"
+    mount "$(part "${PART[$p]}")" "$WORK/dst-$p"        || die "não consegui montar a partição do perfil $p"
+    rsync -aHAX --numeric-ids "${RSYNC_PROGRESS[@]}" "$WORK/src-$p/" "$WORK/dst-$p/" \
+        || die "falha ao copiar o perfil $p"
+    d="$WORK/dst-$p"
+    # senha e nome do computador, sem executar binários do perfil
+    if [ -f "$d/etc/shadow" ]; then
+        awk -F: -v u="$MEMY_USER" -v h="$HASH" -v l="$LASTCHG" 'BEGIN{OFS=":"} $1==u{$2=h; $3=l} {print}' \
+            "$d/etc/shadow" > "$d/etc/shadow.new" && mv -f "$d/etc/shadow.new" "$d/etc/shadow" && chmod 640 "$d/etc/shadow"
+        chown 0:"$(awk -F: '$1=="shadow"{print $3}' "$d/etc/group")" "$d/etc/shadow" 2>/dev/null || true
+    else
+        warn "perfil $p sem /etc/shadow"
+    fi
+    printf '%s\n' "$HOSTN" > "$d/etc/hostname"
+    printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n' "$HOSTN" > "$d/etc/hosts"
+    : > "$d/etc/machine-id"
+    rm -f "$d"/etc/ssh/ssh_host_* 2>/dev/null || true
+    umount -R "$WORK/src-$p" "$d" || warn "não consegui desmontar o perfil $p"
+done
+
+# ---------------------------------------------------------------- 6. dados e esqueleto da ISO
+say "Preparando a partição de dados"
+mkdir -p "$WORK/dst-dados"
+mount "$(part 6)" "$WORK/dst-dados" || die "não consegui montar a partição de dados"
+for d in Documentos Imagens Musica Videos Downloads; do mkdir -p "$WORK/dst-dados/$d"; done
+chown -R "$MEMY_UID:$MEMY_UID" "$WORK/dst-dados"/*
+# cópia do esqueleto da ISO (sem os perfis): é o que o memy-snapshot usa para gerar novas ISOs
+mkdir -p "$WORK/dst-dados/.memy/iso-skel"
+rsync -a --exclude 'boot.cat' --exclude '/memy/*.squashfs' --exclude '/memy/boot.img.gz' \
+    "$MEDIUM/" "$WORK/dst-dados/.memy/iso-skel/" || warn "não consegui copiar o esqueleto da ISO (o memy-snapshot não vai funcionar)"
+umount -R "$WORK/dst-dados" || true
+
+sync
+say "Instalação concluída."
+echo "O disco $DISK está pronto. Remova a mídia de instalação e reinicie."
+echo "Para dar boot, escolha este disco na BIOS (modo Legacy/CSM)."
+if [ "$AUTO" = 1 ]; then
+    [ "$(cmdline_get poweroff || echo 0)" = 1 ] && { sleep 2; poweroff; }
+else
+    read -r -p "Pressione Enter para reiniciar... " _
+    reboot
+fi
+exit 0

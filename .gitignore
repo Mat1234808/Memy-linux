@@ -3,3 +3,5 @@
 *.img.*
 *.log
 /components/memy-windows/target/
+*.iso
+*.iso.sha256

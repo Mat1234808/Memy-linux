@@ -1,0 +1,154 @@
+#!/bin/bash
+# memy-snapshot — gera uma ISO instalável do Memy Linux a partir do disco instalado.
+#
+# Uso:  sudo memy-snapshot [--personal] [--fast] [--out ARQUIVO.iso]
+#
+#   (padrão)    modo GERAL: serve para compartilhar. Os /home voltam ao modelo (/etc/skel), as senhas
+#               são trancadas (quem instalar define a sua), as redes Wi-Fi salvas e as chaves SSH
+#               do computador somem, e o machine-id e os logs são zerados.
+#   --personal  mantém seus /home, redes e senhas. É uma cópia SUA: NÃO distribua.
+#   --fast      compressão mais rápida (ISO maior).
+#
+# Precisa de um kernel com overlayfs (amd64 e i686; o perfil retro não serve) e de espaço livre
+# de aproximadamente o tamanho usado pelos três sistemas, na pasta de saída.
+# Padrão de saída: /dados/memy-snapshot-AAAAMMDD-HHMM.iso
+#
+# Variáveis (testes): MEMY_SKEL, MEMY_DEV_BOOT, MEMY_DEV_AMD64, MEMY_DEV_I686, MEMY_DEV_RETRO
+
+set -euo pipefail
+
+SKEL="${MEMY_SKEL:-/dados/.memy/iso-skel}"
+MODE=general
+FAST=0
+OUT=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --personal) MODE=personal ;;
+        --fast)     FAST=1 ;;
+        --out)      OUT="${2:-}"; shift ;;
+        -h|--help)  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) echo "opção desconhecida: $1 (use --help)" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+die()  { echo "ERRO: $*" >&2; exit 1; }
+warn() { echo "!!! $*" >&2; }
+
+[ "$(id -u)" -eq 0 ] || die "rode como root (sudo)"
+for c in mksquashfs xorriso rsync gzip mount umount findmnt dd; do
+    command -v "$c" >/dev/null || die "falta o comando: $c (apt install squashfs-tools xorriso rsync)"
+done
+if ! grep -qw overlay /proc/filesystems; then
+    modprobe overlay 2>/dev/null || true
+    grep -qw overlay /proc/filesystems || die "este kernel não tem overlayfs (perfil retro?). Rode o snapshot no perfil amd64 ou i686."
+fi
+[ -f "$SKEL/isolinux/isolinux.bin" ] && [ -f "$SKEL/memy/lib-mkiso.sh" ] && [ -f "$SKEL/memy/installer/filesystem.squashfs" ] \
+    || die "esqueleto da ISO não encontrado em $SKEL (ele é criado pelo instalador em /dados/.memy/iso-skel)"
+# shellcheck source=/dev/null
+. "$SKEL/memy/lib-mkiso.sh"
+
+[ -n "$OUT" ] || OUT="/dados/memy-snapshot-$(date +%Y%m%d-%H%M).iso"
+OUT="$(readlink -f "$OUT")"
+OUTDIR="$(dirname "$OUT")"
+[ -d "$OUTDIR" ] && [ -w "$OUTDIR" ] || die "pasta de saída inválida: $OUTDIR"
+
+dev_of() {   # dev_of amd64 -> dispositivo da partição root do perfil
+    local v="MEMY_DEV_${1^^}"
+    if [ -n "${!v:-}" ]; then echo "${!v}"; else readlink -f "/dev/disk/by-label/root-$1" 2>/dev/null || true; fi
+}
+BOOTDEV="${MEMY_DEV_BOOT:-$(readlink -f /dev/disk/by-label/memy-boot 2>/dev/null || true)}"
+[ -b "$BOOTDEV" ] || die "partição memy-boot não encontrada"
+
+WORK="$OUTDIR/.memy-snap-work.$$"
+TREE="$WORK/tree"
+BOOTMNT=""
+cleanup() {
+    set +e
+    local d
+    for d in "$WORK"/mg-* "$WORK"/low-*; do mountpoint -q "$d" && umount "$d"; done
+    [ -n "$BOOTMNT" ] && mount -o remount,rw "$BOOTMNT" 2>/dev/null
+    rm -rf "$WORK"
+}
+trap cleanup EXIT
+mkdir -p "$TREE" "$WORK"
+
+if [ "$MODE" = personal ]; then
+    warn "MODO PESSOAL: a ISO leva seus arquivos, redes e senhas. NÃO distribua."
+fi
+echo ">>> esqueleto: $SKEL ($(cat "$SKEL/memy/VERSION" 2>/dev/null || echo '?'))"
+rsync -a --exclude 'boot.cat' --exclude '/memy/*.squashfs' --exclude '/memy/boot.img.gz' "$SKEL/" "$TREE/"
+echo "memy-snapshot $(date +%Y-%m-%d_%H:%M) ($MODE)" > "$TREE/memy/VERSION"
+
+if [ "$FAST" = 1 ]; then COMP=(-comp zstd -Xcompression-level 3 -b 256K); else COMP=(-comp zstd -Xcompression-level 19 -b 512K); fi
+EXCL=(-wildcards -e 'var/cache/apt/archives/*.deb' 'var/lib/apt/lists/*' 'tmp/*' 'var/tmp/*')
+
+sanitize() {   # sanitize <raiz mesclada>
+    local m="$1"
+    : > "$m/etc/machine-id"
+    if [ -d "$m/var/log" ]; then
+        find "$m/var/log" -type f -exec truncate -s 0 {} + 2>/dev/null || true
+        rm -rf "$m"/var/log/journal/* 2>/dev/null || true
+    fi
+    [ "$MODE" = personal ] && return 0
+    # senhas trancadas: o instalador define a senha do usuário
+    [ -f "$m/etc/shadow" ] && sed -i -E 's/^([^:]+):[^:]*:/\1:*:/' "$m/etc/shadow"
+    rm -f "$m"/etc/NetworkManager/system-connections/* 2>/dev/null || true
+    rm -f "$m"/etc/ssh/ssh_host_* 2>/dev/null || true
+    rm -rf "$m"/root/* "$m"/root/.[!.]* 2>/dev/null || true
+    local h u uid gid t
+    for h in "$m"/home/*; do
+        [ -d "$h" ] || continue
+        u="$(basename "$h")"; uid="$(stat -c %u "$h")"; gid="$(stat -c %g "$h")"
+        rm -rf "${h:?}"/* "$h"/.[!.]* "$h"/..?* 2>/dev/null || true
+        [ -d "$m/etc/skel" ] && cp -a "$m/etc/skel/." "$h/"
+        # pastas que o fstab monta por bind a partir de /dados precisam existir
+        if [ -f "$m/etc/fstab" ]; then
+            while read -r t; do
+                case "$t" in "/home/$u/"*) mkdir -p "$m$t" ;; esac
+            done < <(awk '$4 ~ /bind/ {print $2}' "$m/etc/fstab")
+        fi
+        chown -R "$uid:$gid" "$h"
+    done
+}
+
+USED_TOTAL=0
+for p in amd64 i686 retro; do
+    dev="$(dev_of "$p")"
+    if [ -z "$dev" ] || [ ! -b "$dev" ]; then warn "perfil $p não encontrado; fica fora da ISO"; continue; fi
+    low="$WORK/low-$p"; up="$WORK/up-$p"; wk="$WORK/wk-$p"; mg="$WORK/mg-$p"
+    mkdir -p "$low" "$up" "$wk" "$mg"
+    if [ "$(readlink -f "$dev")" = "$(readlink -f "$(findmnt -no SOURCE / 2>/dev/null || echo none)")" ]; then
+        mount --bind / "$low"           # perfil em uso: um bind do / (sem as montagens internas)
+    else
+        mount -o ro "$dev" "$low"
+    fi
+    used="$(df -B1 --output=used "$low" | tail -1 | tr -d ' ')"
+    USED_TOTAL=$((USED_TOTAL + used))
+    mount -t overlay overlay -o "lowerdir=$low,upperdir=$up,workdir=$wk" "$mg"
+    echo ">>> sanitizando $p ($MODE)"
+    sanitize "$mg"
+    avail="$(df -B1 --output=avail "$OUTDIR" | tail -1 | tr -d ' ')"
+    if [ "$avail" -lt $((USED_TOTAL)) ]; then
+        die "pouco espaço livre em $OUTDIR: $((avail / 1048576)) MiB livres para ~$((USED_TOTAL / 1048576)) MiB usados"
+    fi
+    echo ">>> squashfs de $p"
+    mksquashfs "$mg" "$TREE/memy/$p.squashfs" -noappend -no-progress "${COMP[@]}" "${EXCL[@]}" >/dev/null
+    umount "$mg"; umount "$low"
+    rm -rf "$up" "$wk"
+done
+ls "$TREE"/memy/*.squashfs >/dev/null 2>&1 || die "nenhum perfil foi empacotado"
+
+echo ">>> clonando a partição /boot"
+BOOTMNT="$(findmnt -no TARGET "$BOOTDEV" 2>/dev/null | head -1 || true)"
+[ -n "$BOOTMNT" ] && mount -o remount,ro "$BOOTMNT"
+sync
+dd if="$BOOTDEV" bs=4M status=none | gzip -6 > "$TREE/memy/boot.img.gz"
+[ -n "$BOOTMNT" ] && { mount -o remount,rw "$BOOTMNT"; BOOTMNT=""; }
+
+echo ">>> montando a ISO: $OUT"
+memy_mkiso "$TREE" "$OUT" "MEMY_SNAPSHOT"
+( cd "$OUTDIR" && sha256sum "$(basename "$OUT")" > "$OUT.sha256" )
+ls -lh "$OUT"
+echo ">>> pronto ($MODE). Grave num pendrive e instale como a ISO normal."

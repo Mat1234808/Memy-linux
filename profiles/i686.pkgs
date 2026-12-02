@@ -103,3 +103,6 @@ firmware-sof-signed
 alsa-ucm-conf
 alsa-utils
 
+squashfs-tools
+xorriso
+rsync

@@ -60,6 +60,41 @@ alternativas Debian, como GNOME Calendar, GNOME System Monitor, Foliate e File R
 O protótipo ainda configura uma senha previsível e login automático; isso precisa ser substituído
 antes de distribuir uma ISO. A senha de root fica bloqueada.
 
+## ISO instalável e snapshot
+
+Fluxo: construa os três rootfs (seção Uso), depois a ISO.
+
+```
+sudo apt install debootstrap squashfs-tools xorriso isolinux extlinux syslinux-common gcc binutils
+# UEFI na ISO (opcional): sudo apt install grub-efi-amd64-bin mtools dosfstools
+sudo ./build-iso.sh memy-linux.iso        # FAST=1 para compressão rápida (ISO maior)
+```
+
+A ISO leva um ambiente de instalação (Debian 13 amd64 mínimo), os três perfis em squashfs e a
+partição `/boot` pronta. Grave num pendrive (`dd`) ou DVD e bote por ela. O instalador pergunta o
+disco de destino, o nome do computador e a **senha do usuário `user`** (a senha padrão `memy` é
+trocada), apaga o disco escolhido e instala os três perfis. Disco mínimo: cerca de 22 GiB.
+
+- A ISO boota em BIOS e, se as ferramentas UEFI estiverem instaladas, em UEFI. **O disco instalado
+  boota só por BIOS/CSM**, e o instalador roda em máquinas x86-64 (não em PCs de 32 bits).
+- Parâmetros de teste (modo automático, para QEMU): `MEMY_ISO_EXTRA_APPEND="memy.auto=1 memy.disk=/dev/vda memy.password=... memy.hostname=... memy.yes=1 memy.poweroff=1"`.
+  Não use isso em ISO distribuída: a senha ficaria na própria ISO.
+
+### Snapshot (gerar uma ISO do seu sistema instalado)
+
+No disco instalado, rodando o perfil amd64 ou i686:
+
+```
+sudo memy-snapshot                 # modo geral: serve para compartilhar
+sudo memy-snapshot --personal      # cópia sua, com seus /home e redes: NÃO distribua
+```
+
+O modo geral devolve os `/home` ao modelo, tranca as senhas, remove redes Wi-Fi salvas e chaves
+SSH, e zera `machine-id` e logs. A saída padrão é `/dados/memy-snapshot-AAAAMMDD-HHMM.iso`. O
+instalador guarda em `/dados/.memy/iso-skel` o esqueleto da ISO (ambiente de instalação), que o
+snapshot reaproveita. Não apague essa pasta. O perfil retro não serve para rodar o snapshot (kernel
+sem overlayfs).
+
 ## Testar sem hardware (QEMU)
 
 ```
