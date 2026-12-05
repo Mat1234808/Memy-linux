@@ -1,4 +1,6 @@
 #![cfg_attr(
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
     not(all(target_os = "linux", target_arch = "x86_64")),
     allow(dead_code)
 )]

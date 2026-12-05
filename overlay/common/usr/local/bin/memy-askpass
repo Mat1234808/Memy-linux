@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
+# Pedido de senha do sudo em janela (SUDO_ASKPASS), usado pelo memy-cofre.
+exec zenity --password --title="Senha de administrador" --text="${1:-Digite a senha do seu usuário para continuar:}" 2>/dev/null

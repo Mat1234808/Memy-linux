@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
 # build-profile.sh — monta o sistema de arquivos (rootfs) de UM perfil com debootstrap.
 #
 # Uso:   sudo ./build-profile.sh <amd64|i686|retro>
@@ -103,7 +105,7 @@ sh_in apt-get update $APT_OPTS
 
 echo ">>> [$PROFILE] kernel: $KERNEL_PKGS"
 # shellcheck disable=SC2086
-sh_in "${APT_INSTALL[@]}" $KERNEL_PKGS
+sh_in "${APT_INSTALL[@]}" ${KERNEL_TARGET:+-t "$KERNEL_TARGET"} $KERNEL_PKGS
 
 # base obrigatória do sistema instalado (além das listas do projeto)
 BASE_EXTRA="systemd-sysv udev dbus kmod console-setup keyboard-configuration"
@@ -157,6 +159,18 @@ done
 sh_in useradd -m -u 1000 -s /bin/bash ${GROUPS_OK:+-G "$GROUPS_OK"} "$MEMY_USER"
 echo "$MEMY_USER:$MEMY_PASS" | sh_in chpasswd
 sh_in passwd -l root >/dev/null
+mkdir -p "$ROOT/etc/memy" && printf '%s\n' "$MEMY_USER" > "$ROOT/etc/memy/user" && : > "$ROOT/etc/memy/autologin"   # o memy-install remove, salvo se a pessoa pedir autologin
+if [ "$PROFILE" = retro ]; then   # o retro é também o instalador de 32 bits (modo texto)
+    install -m 0755 "$HERE/installer/memy-install" "$ROOT/usr/local/sbin/memy-install"
+    install -m 0755 "$HERE/installer/memy-engine"  "$ROOT/usr/local/sbin/memy-engine"
+    sh_in systemctl enable memy-installer.service >/dev/null 2>&1 || echo "!!! não consegui habilitar o memy-installer.service" >&2
+fi
+if [ "$PROFILE" = amd64 ]; then   # o amd64 é também o live: leva o instalador e o serviço que prepara a sessão live
+    install -m 0755 "$HERE/installer/memy-install" "$ROOT/usr/local/sbin/memy-install"
+    install -m 0755 "$HERE/installer/memy-engine"  "$ROOT/usr/local/sbin/memy-engine"
+    install -m 0755 "$HERE/installer/memy-install-gui" "$ROOT/usr/local/sbin/memy-install-gui"
+    sh_in systemctl enable memy-live-setup.service >/dev/null 2>&1 || echo "!!! não consegui habilitar o memy-live-setup.service" >&2
+fi
 
 # pastas de usuário; serão pontos de montagem (bind) da partição /dados
 for d in Documentos Imagens "Música" "Vídeos" Downloads; do
@@ -166,6 +180,7 @@ sh_in chown -R 1000:1000 "/home/$MEMY_USER"
 
 # fstab (por LABEL; os rótulos são criados pelo make-disk.sh)
 mkdir -p "$ROOT/boot/memy" "$ROOT/dados"
+[ "$PROFILE" = amd64 ] && mkdir -p "$ROOT/boot/grub"
 H="/home/$MEMY_USER"
 cat > "$ROOT/etc/fstab" <<EOF
 # <fs>                 <ponto>          <tipo> <opções>                          <dump> <pass>

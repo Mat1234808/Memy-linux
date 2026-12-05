@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
 # build-iso.sh — monta a ISO instalável do Memy Linux (BIOS, e UEFI se houver as ferramentas).
 #
 # Uso:   sudo ./build-iso.sh [saida.iso]
@@ -42,6 +44,8 @@ if [ "${FAST:-0}" = 1 ]; then
 else
     SQUASH_COMP=(-comp zstd -Xcompression-level 19 -b 512K)
 fi
+# i686 e retro precisam ser lidos pelo kernel 3.16 do instalador de 32 bits, que não conhece zstd: xz (ou gzip no FAST)
+if [ "${FAST:-0}" = 1 ]; then SQUASH_COMP32=(-comp gzip -b 256K); else SQUASH_COMP32=(-comp xz -Xbcj x86 -b 256K); fi
 
 [ "$(id -u)" -eq 0 ] || { echo "rode como root (sudo)" >&2; exit 1; }
 for c in debootstrap mksquashfs xorriso mke2fs extlinux gcc ld objcopy gzip truncate mount umount; do
@@ -117,7 +121,7 @@ else
     sh_in apt-get update
     # shellcheck disable=SC2086
     sh_in apt-get install -y --no-install-recommends $INSTALLER_KERNEL_PKG live-boot systemd-sysv udev dbus kmod \
-        util-linux e2fsprogs fdisk rsync openssl kbd gzip nano less pciutils
+        util-linux e2fsprogs fdisk parted dosfstools rsync openssl kbd gzip nano less pciutils
     # login automático do root no tty1; o .bash_profile abre o instalador
     mkdir -p "$IROOT/etc/systemd/system/getty@tty1.service.d"
     cat > "$IROOT/etc/systemd/system/getty@tty1.service.d/memy-autologin.conf" <<'EOF'
@@ -156,6 +160,7 @@ EOF
     mounted=0
 fi
 install -m 0755 "$HERE/installer/memy-install" "$IROOT/usr/local/sbin/memy-install"
+install -m 0755 "$HERE/installer/memy-engine"  "$IROOT/usr/local/sbin/memy-engine"
 
 IK="$(find "$IROOT/boot" -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -1)"
 [ -n "$IK" ] || { echo "o ambiente de instalação não tem kernel em $IROOT/boot" >&2; exit 1; }
@@ -172,7 +177,14 @@ mksquashfs "$IROOT" "$TREE/memy/installer/filesystem.squashfs" -noappend -no-pro
     "${SQ_EXCL[@]}" 'boot/vmlinuz*' 'boot/initrd.img*' >/dev/null
 for p in "${PROFILES_PRESENT[@]}"; do
     echo ">>> squashfs do perfil $p"
-    mksquashfs "$BUILD_DIR/rootfs-$p" "$TREE/memy/$p.squashfs" -noappend -no-progress "${SQUASH_COMP[@]}" "${SQ_EXCL[@]}" >/dev/null
+    # o amd64 também é o live: o live-boot exige o nome filesystem.squashfs numa pasta própria (live-media-path)
+    CC=("${SQUASH_COMP[@]}")
+    case "$p" in
+        amd64) mkdir -p "$TREE/memy/live";   OUTSQ="$TREE/memy/live/filesystem.squashfs" ;;
+        retro) mkdir -p "$TREE/memy/live32"; OUTSQ="$TREE/memy/live32/filesystem.squashfs"; CC=("${SQUASH_COMP32[@]}") ;;   # o retro é também o instalador de 32 bits
+        *)     OUTSQ="$TREE/memy/$p.squashfs"; CC=("${SQUASH_COMP32[@]}") ;;
+    esac
+    mksquashfs "$BUILD_DIR/rootfs-$p" "$OUTSQ" -noappend -no-progress "${CC[@]}" "${SQ_EXCL[@]}" >/dev/null
 done
 
 # ---------------------------------------------------------------- 3. partição /boot pronta (boot.img.gz)
@@ -204,8 +216,43 @@ copy_kernels() {
 }
 for p in amd64 i686 retro; do copy_kernels "$p"; done
 
+# kernel e initrd do live (os do perfil amd64, que precisa ter o live-boot no initramfs)
+LIVE_OK=0
+if [ -f "$TREE/memy/live/filesystem.squashfs" ]; then
+    LK="$(find "$BUILD_DIR/rootfs-amd64/boot" -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -1)"
+    LV="${LK##*/vmlinuz-}"
+    if [ -n "$LK" ] && [ -f "$BUILD_DIR/rootfs-amd64/boot/initrd.img-$LV" ]; then
+        cp "$LK" "$TREE/memy/live/vmlinuz"
+        cp "$BUILD_DIR/rootfs-amd64/boot/initrd.img-$LV" "$TREE/memy/live/initrd.img"
+        LIVE_OK=1
+        [ -d "$BUILD_DIR/rootfs-amd64/lib/live/boot" ] || echo "!!! o perfil amd64 não tem o live-boot: o live não vai montar o sistema (refaça o amd64 com o amd64.pkgs novo)" >&2
+    else
+        echo "!!! falta kernel/initrd no rootfs do amd64: a ISO sai sem o live" >&2
+    fi
+fi
+# kernel e initrd do instalador de 32 bits (o perfil retro, kernel 586, iniciado em modo texto pelo live-boot)
+LIVE32_OK=0
+if [ -f "$TREE/memy/live32/filesystem.squashfs" ]; then
+    RK="$(find "$BUILD_DIR/rootfs-retro/boot" -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -1)"
+    RV="${RK##*/vmlinuz-}"
+    if [ -n "$RK" ] && [ -f "$BUILD_DIR/rootfs-retro/boot/initrd.img-$RV" ]; then
+        cp "$RK" "$TREE/memy/live32/vmlinuz"
+        cp "$BUILD_DIR/rootfs-retro/boot/initrd.img-$RV" "$TREE/memy/live32/initrd.img"
+        LIVE32_OK=1
+        [ -d "$BUILD_DIR/rootfs-retro/lib/live/boot" ] || echo "!!! o perfil retro não tem o live-boot: o instalador de 32 bits não vai montar o sistema (refaça o retro com o retro.pkgs novo)" >&2
+    else
+        echo "!!! falta kernel/initrd no rootfs do retro: a ISO sai sem o instalador de 32 bits" >&2
+    fi
+fi
+live_cfg() {   # live_cfg <arquivo>: preenche a entrada automática e remove os blocos de live que não existirem
+    sed -i -e "s|@AUTO64@|$([ "$LIVE_OK" = 1 ] && echo live || echo install)|" \
+           -e "s|@AUTO32@|$([ "$LIVE32_OK" = 1 ] && echo install32 || echo install)|" "$1"
+    [ "$LIVE_OK" = 1 ]   || sed -i '/^#LIVE-BEGIN/,/^#LIVE-END/d' "$1"
+    [ "$LIVE32_OK" = 1 ] || sed -i '/^#LIVE32-BEGIN/,/^#LIVE32-END/d' "$1"
+}
+
 mkdir -p "$BM/extlinux"
-for m in ldlinux.c32 libcom32.c32 libutil.c32 menu.c32 ifcpu64.c32; do cp "$SYSMOD/$m" "$BM/extlinux/"; done
+for m in ldlinux.c32 libcom32.c32 libutil.c32 menu.c32 ifcpu64.c32 chain.c32; do cp "$SYSMOD/$m" "$BM/extlinux/"; done
 "$HERE/boot/build-memy-cpu.sh" "$SYSMOD" "$BUILD_DIR/memy-cpu.c32"
 cp "$BUILD_DIR/memy-cpu.c32" "$BM/extlinux/memy-cpu.c32"
 cp "$HERE/boot/extlinux.conf" "$BM/extlinux/extlinux.conf"
@@ -220,8 +267,9 @@ cp "$MBR" "$TREE/memy/mbr.bin"
 
 # ---------------------------------------------------------------- 4. isolinux (BIOS)
 cp "$ISOLINUX_BIN" "$TREE/isolinux/isolinux.bin"
-for m in ldlinux.c32 libcom32.c32 libutil.c32 menu.c32; do cp "$SYSMOD/$m" "$TREE/isolinux/"; done
+for m in ldlinux.c32 libcom32.c32 libutil.c32 menu.c32 ifcpu64.c32; do cp "$SYSMOD/$m" "$TREE/isolinux/"; done
 sed "s|@EXTRA@|$EXTRA_APPEND|g" "$HERE/boot/isolinux.cfg" > "$TREE/isolinux/isolinux.cfg"
+live_cfg "$TREE/isolinux/isolinux.cfg"
 cp "$ISOHDPFX" "$TREE/memy/isohdpfx.bin"
 cp "$HERE/lib/mkiso.sh" "$TREE/memy/lib-mkiso.sh"
 echo "$VERSION" > "$TREE/memy/VERSION"
@@ -230,6 +278,7 @@ echo "$VERSION" > "$TREE/memy/VERSION"
 if command -v grub-mkstandalone >/dev/null && command -v mcopy >/dev/null && command -v mkfs.vfat >/dev/null; then
     echo ">>> UEFI (grub)"
     sed "s|@EXTRA@|$EXTRA_APPEND|g" "$HERE/boot/grub-iso.cfg" > "$TREE/boot/grub/grub.cfg"
+    live_cfg "$TREE/boot/grub/grub.cfg"
     EMB="$BUILD_DIR/grub-embed.cfg"
     cat > "$EMB" <<'EOF'
 search --no-floppy --file --set=root /memy/VERSION
@@ -250,9 +299,9 @@ fi
 # ---------------------------------------------------------------- 6. ISO
 cat > "$TREE/memy/LEIA-ME.txt" <<EOF
 Memy Linux $VERSION
-Grave esta ISO num pendrive (dd ou ferramenta de gravação) ou use um DVD, bote por ela e siga o instalador.
-O disco de destino será apagado por inteiro e receberá os três perfis (amd64, i686, retro).
-O disco instalado boota por BIOS/CSM.
+Grave esta ISO num pendrive (dd ou ferramenta de gravação) ou use um DVD e bote por ela. A primeira opção do menu abre o Memy Linux (amd64) ao vivo, com o ícone "Instalar o Memy Linux"; a segunda é o instalador de texto.
+O disco de destino será apagado por inteiro. O instalador oferece os três perfis (amd64, i686, retro, boot por BIOS/CSM)
+ou um perfil só; o amd64 sozinho boota em BIOS legacy e em UEFI (com o Secure Boot desligado).
 EOF
 echo ">>> montando a ISO: $OUT"
 memy_mkiso "$TREE" "$OUT" "MEMY_LINUX"

@@ -1,0 +1,4 @@
+# O kernel do amd64 acompanha o trixie-backports (kernel mais novo que o do trixie).
+Package: linux-image-amd64 linux-headers-amd64
+Pin: release n=trixie-backports
+Pin-Priority: 600

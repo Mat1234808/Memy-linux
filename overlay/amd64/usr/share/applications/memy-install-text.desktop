@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Instalar o Memy Linux (modo texto)
+Comment=Instalador de texto, para o caso de a interface não abrir
+Exec=/usr/local/bin/memy-install-live
+Icon=utilities-terminal
+Terminal=true
+Categories=System;

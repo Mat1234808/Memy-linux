@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
 # memy-snapshot — gera uma ISO instalável do Memy Linux a partir do disco instalado.
 #
 # Uso:  sudo memy-snapshot [--personal] [--fast] [--out ARQUIVO.iso]
@@ -78,10 +80,11 @@ if [ "$MODE" = personal ]; then
     warn "MODO PESSOAL: a ISO leva seus arquivos, redes e senhas. NÃO distribua."
 fi
 echo ">>> esqueleto: $SKEL ($(cat "$SKEL/memy/VERSION" 2>/dev/null || echo '?'))"
-rsync -a --exclude 'boot.cat' --exclude '/memy/*.squashfs' --exclude '/memy/boot.img.gz' "$SKEL/" "$TREE/"
+rsync -a --exclude 'boot.cat' --exclude '/memy/*.squashfs' --exclude '/memy/boot.img.gz' --exclude '/memy/live/' "$SKEL/" "$TREE/"
 echo "memy-snapshot $(date +%Y-%m-%d_%H:%M) ($MODE)" > "$TREE/memy/VERSION"
 
 if [ "$FAST" = 1 ]; then COMP=(-comp zstd -Xcompression-level 3 -b 256K); else COMP=(-comp zstd -Xcompression-level 19 -b 512K); fi
+if [ "$FAST" = 1 ]; then COMP32=(-comp gzip -b 256K); else COMP32=(-comp xz -Xbcj x86 -b 256K); fi   # i686 precisa ser lido por kernel 3.16
 EXCL=(-wildcards -e 'var/cache/apt/archives/*.deb' 'var/lib/apt/lists/*' 'tmp/*' 'var/tmp/*')
 
 sanitize() {   # sanitize <raiz mesclada>
@@ -134,11 +137,32 @@ for p in amd64 i686 retro; do
         die "pouco espaço livre em $OUTDIR: $((avail / 1048576)) MiB livres para ~$((USED_TOTAL / 1048576)) MiB usados"
     fi
     echo ">>> squashfs de $p"
-    mksquashfs "$mg" "$TREE/memy/$p.squashfs" -noappend -no-progress "${COMP[@]}" "${EXCL[@]}" >/dev/null
+    if [ "$p" = amd64 ]; then
+        # o amd64 também é o live (live-boot: filesystem.squashfs numa pasta própria, com kernel e initrd)
+        mkdir -p "$TREE/memy/live"
+        OUTSQ="$TREE/memy/live/filesystem.squashfs"
+        lk="$(ls "$mg"/boot/vmlinuz-* 2>/dev/null | sort -V | tail -1)"; lv="${lk##*/vmlinuz-}"
+        if [ -n "$lk" ] && [ -f "$mg/boot/initrd.img-$lv" ]; then
+            cp "$lk" "$TREE/memy/live/vmlinuz"; cp "$mg/boot/initrd.img-$lv" "$TREE/memy/live/initrd.img"
+        else
+            echo "!!! sem kernel/initrd do amd64: a ISO sai sem o live" >&2; rm -f "$TREE/memy/live/filesystem.squashfs"
+        fi
+    else
+        OUTSQ="$TREE/memy/$p.squashfs"
+    fi
+    CC=("${COMP[@]}"); [ "$p" = amd64 ] || CC=("${COMP32[@]}")
+    mksquashfs "$mg" "$OUTSQ" -noappend -no-progress "${CC[@]}" "${EXCL[@]}" >/dev/null
     umount "$mg"; umount "$low"
     rm -rf "$up" "$wk"
 done
-ls "$TREE"/memy/*.squashfs >/dev/null 2>&1 || die "nenhum perfil foi empacotado"
+ls "$TREE"/memy/*.squashfs "$TREE"/memy/live/filesystem.squashfs >/dev/null 2>&1 || die "nenhum perfil foi empacotado"
+if [ ! -f "$TREE/memy/live/vmlinuz" ]; then   # sem amd64 não há live: tira as entradas dos menus
+    sed -i -e '/^#LIVE-BEGIN/,/^#LIVE-END/d' -e 's/APPEND live --/APPEND install --/' "$TREE/isolinux/isolinux.cfg" 2>/dev/null
+    [ -f "$TREE/boot/grub/grub.cfg" ] && sed -i '/^#LIVE-BEGIN/,/^#LIVE-END/d' "$TREE/boot/grub/grub.cfg"
+fi
+if [ ! -f "$TREE/memy/live32/vmlinuz" ]; then   # o retro não entra no snapshot: sem instalador de 32 bits
+    sed -i -e '/^#LIVE32-BEGIN/,/^#LIVE32-END/d' -e 's/-- install32$/-- install/' "$TREE/isolinux/isolinux.cfg" 2>/dev/null
+fi
 
 echo ">>> clonando a partição /boot"
 BOOTMNT="$(findmnt -no TARGET "$BOOTDEV" 2>/dev/null | head -1 || true)"

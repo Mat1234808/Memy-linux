@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Memy Linux contributors
 //! Leitura segura dos cabeçalhos PE32+ x86-64 para a Etapa A do protótipo.
 //!
 //! Esta biblioteca analisa e mapeia imagens em buffers comuns. Ela não executa código PE.

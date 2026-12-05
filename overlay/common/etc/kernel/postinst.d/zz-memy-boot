@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
 # Copia o kernel e o initrd recém-instalados para a partição /boot compartilhada
 # (montada em /boot/memy), que é de onde o extlinux realmente boota.
 # Chamado pelo dpkg com: $1 = versão do kernel.

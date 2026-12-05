@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 Memy Linux contributors
 //! Inspeção limitada das tabelas de imports e exports de uma imagem PE mapeada.
 
 use std::fmt;

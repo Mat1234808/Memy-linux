@@ -1,0 +1,9 @@
+[Default Applications]
+application/vnd.debian.binary-package=memy-deb-install.desktop
+application/x-deb=memy-deb-install.desktop
+application/x-debian-package=memy-deb-install.desktop
+
+[Added Associations]
+application/vnd.debian.binary-package=memy-deb-install.desktop;
+application/x-deb=memy-deb-install.desktop;
+application/x-debian-package=memy-deb-install.desktop;

@@ -1,36 +1,38 @@
 #!/bin/bash
-# memy-install — instalador do Memy Linux. Roda no ambiente live da ISO.
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
 #
-# Instala os TRÊS perfis (amd64, i686, retro) num disco, com o layout do make-disk.sh.
+# memy-install — instalador de texto do Memy Linux. Faz as perguntas e chama o memy-engine.
+#
+# Modos:  all (três perfis, MBR/BIOS) | amd64 (GRUB, BIOS+UEFI) | i686 | retro (MBR/BIOS)
+# Colocação: apagar o disco inteiro, ou instalar ao lado de outro sistema (só espaço livre, sem apagar nada).
 #
 # Uso:  memy-install [--auto]
 # Modo automático (testes): parâmetros no comando do kernel, todos com prefixo memy.
-#   memy.auto=1  memy.disk=/dev/sdX  memy.password=SENHA  memy.hostname=NOME  memy.yes=1
+#   memy.auto=1  memy.disk=/dev/sdX  memy.password=SENHA  memy.hostname=NOME  memy.user=NOME  memy.yes=1
+#   memy.profiles=all|amd64|i686|retro   (padrão all)
+#   memy.table=gpt|mbr                   (amd64 apagando o disco; padrão gpt)
+#   memy.placement=wipe|free             (padrão wipe)
+#   memy.chain=N  memy.free_start=MIB    (instalar ao lado: partição do outro sistema; início do espaço livre)
+#   memy.autologin=1                     (sem tela de login; padrão: tela de login gráfica)
+#   memy.resume=1                        (retoma a primeira instalação interrompida)
 #   memy.keymap=br-abnt2  memy.poweroff=1
 
 set -uo pipefail
 
-MEDIUM="${MEMY_MEDIUM:-/run/live/medium}"
+MEDIUM="${MEMY_MEDIUM:-}"
+if [ -z "$MEDIUM" ]; then
+    for m in /run/live/medium /lib/live/mount/medium; do [ -d "$m/memy" ] && { MEDIUM="$m"; break; }; done
+fi
+MEDIUM="${MEDIUM:-/run/live/medium}"
 PAYLOAD="$MEDIUM/memy"
-WORK=/mnt/memy-install
-MEMY_USER=user
-MEMY_UID=1000
-
-# Layout (o mesmo do make-disk.sh)
-MIB=2048
-GIB=$((1024 * MIB))
-BOOT_S=$((480 * MIB))
-AMD64_S=$((10 * GIB))
-I686_S=$((6 * GIB))
-RETRO_S=$((4 * GIB))
-NEEDED_S=$((MIB + BOOT_S + AMD64_S + I686_S + RETRO_S + 1 * GIB + 4 * MIB))
-COMPAT_FEATURES="^metadata_csum,^64bit,^orphan_file"
+ENGINE="${MEMY_ENGINE:-$(dirname "$(readlink -f "$0")")/memy-engine}"
+CONF=/run/memy-install.conf
+LOG=/tmp/memy-engine.log
+GIB=1024
 
 AUTO=0
 [ "${1:-}" = "--auto" ] && AUTO=1
-# barra de progresso só no modo interativo (no automático ela enche o log)
-RSYNC_PROGRESS=()
-[ "$AUTO" = 1 ] || RSYNC_PROGRESS=(--info=progress2 --no-inc-recursive)
 
 cmdline_get() {   # cmdline_get nome  -> valor de memy.nome=valor
     local t
@@ -44,40 +46,152 @@ say()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
 warn() { printf '\033[33m!!! %s\033[0m\n' "$*" >&2; }
 die()  { printf '\033[31mERRO: %s\033[0m\n' "$*" >&2; [ "$AUTO" = 1 ] && sleep 5; exit 1; }
 
-cleanup() {
-    set +e
-    sync
-    local d
-    for d in "$WORK"/src-* "$WORK"/dst-*; do
-        [ -d "$d" ] && umount -R "$d" 2>/dev/null
-    done
-    rmdir "$WORK"/* "$WORK" 2>/dev/null
-}
-trap cleanup EXIT
-
 [ "$(id -u)" -eq 0 ] || die "rode como root"
+[ -x "$ENGINE" ] || die "não achei o memy-engine ($ENGINE)"
 [ -d "$PAYLOAD" ] || die "não achei $PAYLOAD (a mídia de instalação não está montada)"
-for c in sfdisk mke2fs rsync openssl lsblk findmnt gzip dd wipefs; do
-    command -v "$c" >/dev/null || die "falta o comando: $c"
-done
+for c in parted lsblk findmnt blkid; do command -v "$c" >/dev/null || die "falta o comando: $c"; done
 
 KEYMAP="$(cmdline_get keymap || echo br-abnt2)"
 [ "$AUTO" = 1 ] || loadkeys "$KEYMAP" 2>/dev/null || true
 
+have() {
+    if [ "$1" = amd64 ] && [ -f "$PAYLOAD/live/filesystem.squashfs" ]; then return 0; fi
+    if [ "$1" = retro ] && [ -f "$PAYLOAD/live32/filesystem.squashfs" ]; then return 0; fi
+    [ -f "$PAYLOAD/$1.squashfs" ]
+}
+
+finish() {   # finish <0|1 = Secure Boot>
+    local sb="${1:-0}"
+    sync
+    say "Instalação concluída."
+    echo "Remova a mídia de instalação e reinicie."
+    if [ "${MODE:-}" = amd64 ]; then
+        if [ "${PLACEMENT:-wipe}" = free ]; then
+            echo "Para dar boot, escolha 'memy' no menu de boot do firmware (ou o menu do GRUB, que lista o outro sistema)."
+        else
+            echo "Para dar boot, escolha este disco no menu de boot: serve BIOS legacy/CSM ou UEFI."
+        fi
+        if [ "$sb" = 1 ]; then
+            echo "Secure Boot: shim e GRUB assinados pelo Debian (se o firmware recusar, desligue o Secure Boot)."
+        else
+            echo "Em UEFI, o Secure Boot precisa estar DESLIGADO (o GRUB instalado não é assinado)."
+        fi
+    else
+        echo "Para dar boot, escolha este disco na BIOS (modo Legacy/CSM)."
+    fi
+    if [ "$AUTO" = 1 ]; then
+        [ "$(cmdline_get poweroff || echo 0)" = 1 ] && { sleep 2; poweroff; }
+    else
+        read -r -p "Pressione Enter para reiniciar... " _
+        reboot
+    fi
+    exit 0
+}
+
+run_engine() {   # run_engine <argumentos do memy-engine>
+    local rc sb
+    "$ENGINE" "$@" 2>&1 | tee "$LOG"
+    rc=${PIPESTATUS[0]}
+    if [ "$rc" -ne 0 ]; then
+        warn "A instalação parou. Se ela já passou da formatação da partição 'dados', rode o memy-install de novo: ele oferece continuar de onde parou."
+        exit 1
+    fi
+    sb="$(sed -n 's/^@@FIM //p' "$LOG" | tail -1)"
+    finish "${sb:-0}"
+}
+
 clear 2>/dev/null || true
 say "Memy Linux — instalador (versão $(cat "$PAYLOAD/VERSION" 2>/dev/null || echo ?))"
+
+# ---------------------------------------------------------------- 0. instalação interrompida?
+INCOMPLETE="$("$ENGINE" scan 2>/dev/null)"
+if [ -n "$INCOMPLETE" ]; then
+    IDISK="$(printf '%s\n' "$INCOMPLETE" | head -1 | cut -f1)"
+    IMODE="$(printf '%s\n' "$INCOMPLETE" | head -1 | cut -f2)"
+    ILAST="$(printf '%s\n' "$INCOMPLETE" | head -1 | cut -f3)"
+    if [ "$AUTO" = 1 ]; then
+        [ "$(cmdline_get resume || echo 0)" = 1 ] && { MODE="${IMODE:-}"; run_engine resume "$IDISK"; }
+    else
+        say "Achei uma instalação interrompida"
+        echo "  Disco: $IDISK    Modo: ${IMODE:-?}    Último registro: ${ILAST:-?}"
+        echo "  [1] Continuar de onde parou"
+        echo "  [2] Ignorar e começar uma instalação nova"
+        while :; do
+            read -r -p "Escolha [1]: " c; c="${c:-1}"
+            case "$c" in 1) MODE="${IMODE:-}"; run_engine resume "$IDISK" ;; 2) break ;; esac
+        done
+    fi
+fi
+
 cat <<EOF
-Instala os três perfis (amd64, i686 e retro) num disco que você poderá levar de
-um computador para outro. O disco escolhido será APAGADO por inteiro.
-Disco mínimo: $((NEEDED_S / GIB + 1)) GiB. O boot é por BIOS/CSM (UEFI ainda não).
+
+Instala o Memy Linux num disco que você poderá levar de um computador para outro.
 EOF
 
-# ---------------------------------------------------------------- 1. disco de destino
+# ---------------------------------------------------------------- 1. o que instalar
+MODE=""; TABLE="gpt"; PLACEMENT="wipe"; CHAIN_PART=""; FREE_START_MIB=""; AUTOLOGIN=0
+if [ "$AUTO" = 1 ]; then
+    MODE="$(cmdline_get profiles || echo all)"
+    TABLE="$(cmdline_get table || echo gpt)"
+    PLACEMENT="$(cmdline_get placement || echo wipe)"
+    CHAIN_PART="$(cmdline_get chain || echo '')"
+    FREE_START_MIB="$(cmdline_get free_start || echo '')"
+    [ "$(cmdline_get autologin || echo 0)" = 1 ] && AUTOLOGIN=1
+else
+    say "O que instalar?"
+    declare -a M_ID
+    k=0
+    if have amd64 && have i686 && have retro; then
+        k=$((k + 1)); M_ID[k]=all;   echo "  [$k] Os três perfis (amd64, i686, retro) — o disco serve em qualquer PC; boot por BIOS/CSM"
+    fi
+    if have amd64;  then k=$((k + 1)); M_ID[k]=amd64; echo "  [$k] Só amd64 (64 bits) — boot por BIOS legacy e por UEFI"; fi
+    if have i686;   then k=$((k + 1)); M_ID[k]=i686;  echo "  [$k] Só i686 (32 bits) — boot por BIOS/CSM"; fi
+    if have retro;  then k=$((k + 1)); M_ID[k]=retro; echo "  [$k] Só retro (Pentium/K6) — boot por BIOS/CSM"; fi
+    [ "$k" -gt 0 ] || die "a ISO não traz nenhum perfil"
+    while :; do
+        read -r -p "Número da opção (0 cancela): " c
+        [ "$c" = "0" ] && { echo "cancelado."; exit 0; }
+        if [[ "$c" =~ ^[0-9]+$ ]] && [ "$c" -ge 1 ] && [ "$c" -le "$k" ]; then MODE="${M_ID[$c]}"; break; fi
+    done
+    if [ "$MODE" != all ]; then
+        echo
+        echo "Onde instalar?"
+        echo "  [1] Num disco inteiro, apagando tudo o que está nele"
+        echo "  [2] Ao lado de outro sistema (Windows, outro Linux): só usa espaço livre e não apaga nada"
+        while :; do
+            read -r -p "Escolha [1]: " c; c="${c:-1}"
+            case "$c" in 1) PLACEMENT=wipe; break ;; 2) PLACEMENT=free; break ;; esac
+        done
+    fi
+    if [ "$MODE" = amd64 ] && [ "$PLACEMENT" = wipe ]; then
+        echo
+        echo "Tabela de partições (o disco boota em BIOS e UEFI nos dois casos):"
+        echo "  [1] GPT (recomendado; discos acima de 2 TiB; algumas BIOS muito antigas não bootam GPT)"
+        echo "  [2] MBR (BIOS muito antiga; a UEFI usa uma partição EFI dentro do MBR; limite de 2 TiB)"
+        while :; do
+            read -r -p "Escolha [1]: " c; c="${c:-1}"
+            case "$c" in 1) TABLE=gpt; break ;; 2) TABLE=mbr; break ;; esac
+        done
+    fi
+fi
+case "$MODE" in all|amd64|i686|retro) ;; *) die "memy.profiles inválido: $MODE" ;; esac
+case "$TABLE" in gpt|mbr) ;; *) die "memy.table inválido: $TABLE" ;; esac
+case "$PLACEMENT" in wipe|free) ;; *) die "memy.placement inválido: $PLACEMENT" ;; esac
+[ "$MODE" = all ] && [ "$PLACEMENT" = free ] && die "os três perfis não instalam ao lado de outro sistema"
+if [ "$MODE" = all ]; then
+    have amd64 && have i686 && have retro || warn "a ISO não traz os três perfis; os que faltam ficam vazios"
+else
+    have "$MODE" || die "a ISO não traz o perfil $MODE"
+fi
+NEEDED_MIB="$("$ENGINE" need "$MODE" "$TABLE" "$PLACEMENT")"
+echo "Espaço necessário: cerca de $((NEEDED_MIB / GIB + 1)) GiB."
+
+# ---------------------------------------------------------------- 2. disco de destino
 live_src="$(findmnt -no SOURCE "$MEDIUM" 2>/dev/null || true)"
 live_disk=""
 if [ -n "$live_src" ] && [ -b "$live_src" ]; then
-    pk="$(lsblk -no PKNAME "$live_src" 2>/dev/null | head -1)"
-    if [ -n "$pk" ]; then live_disk="/dev/$pk"; else live_disk="$live_src"; fi
+    live_disk="/dev/$(basename "$(readlink -f "/sys/class/block/$(basename "$live_src")/..")")"
+    [ -d "/sys/class/block/$(basename "$live_src")/partition" ] || live_disk="$live_src"
 fi
 
 declare -a D_NAME D_DESC D_OK
@@ -91,9 +205,8 @@ while read -r line; do
     n=$((n + 1))
     D_NAME[n]="$NAME"
     D_DESC[n]="$(numfmt --to=iec "$SIZE") ${MODEL:-?} ${TRAN:-}$([ "$RM" = 1 ] && echo ' (removível)')"
-    if [ $((SIZE / 512)) -ge "$NEEDED_S" ]; then D_OK[n]=1; else D_OK[n]=0; fi
+    if [ "$PLACEMENT" = free ] || [ $((SIZE / 1048576)) -ge "$NEEDED_MIB" ]; then D_OK[n]=1; else D_OK[n]=0; fi
 done < <(lsblk -dnpbP -o NAME,SIZE,TYPE,RO,MODEL,TRAN,RM 2>/dev/null)
-
 [ "$n" -gt 0 ] || die "nenhum disco encontrado"
 
 DISK=""
@@ -110,21 +223,43 @@ else
         [ "$c" = "0" ] && { echo "cancelado."; exit 0; }
         if [[ "$c" =~ ^[0-9]+$ ]] && [ "$c" -ge 1 ] && [ "$c" -le "$n" ]; then
             [ "${D_OK[$c]}" = 1 ] && { DISK="${D_NAME[$c]}"; break; }
-            warn "esse disco não comporta os três perfis"
+            warn "esse disco não comporta a opção escolhida"
         fi
     done
 fi
 [ -b "$DISK" ] || die "$DISK não é um dispositivo de bloco"
 [ "$DISK" = "$live_disk" ] && die "$DISK é a mídia de instalação"
-DISK_S="$(blockdev --getsz "$DISK")"
-[ "$DISK_S" -ge "$NEEDED_S" ] || die "$DISK é pequeno: precisa de pelo menos $((NEEDED_S / GIB + 1)) GiB"
-if grep -q "^$DISK" /proc/mounts; then die "$DISK tem partições montadas"; fi
 
-# ---------------------------------------------------------------- 2. configuração
-PASS=""; HOSTN=""
+# instalar ao lado: escolha do espaço livre e, no BIOS, do outro sistema
+if [ "$PLACEMENT" = free ] && [ "$AUTO" != 1 ]; then
+    say "Partições que já existem em $DISK (nada disso será apagado)"
+    lsblk -o NAME,SIZE,FSTYPE,LABEL "$DISK"
+    REGIONS="$("$ENGINE" regions "$DISK")"
+    [ -n "$REGIONS" ] || die "não há espaço livre em $DISK. Reduza uma partição antes (no Windows: Gerenciamento de Disco; no Linux: GParted)."
+    echo
+    echo "Espaços livres (início e tamanho em MiB):"
+    j=0; declare -a R_START
+    while read -r st sz; do j=$((j + 1)); R_START[j]="$st"; printf '  [%d] início %s MiB, %s MiB livres\n' "$j" "$st" "$sz"; done <<<"$REGIONS"
+    if [ "$j" -gt 1 ]; then
+        while :; do
+            read -r -p "Qual usar? [1]: " c; c="${c:-1}"
+            [[ "$c" =~ ^[0-9]+$ ]] && [ "$c" -ge 1 ] && [ "$c" -le "$j" ] && { FREE_START_MIB="${R_START[$c]}"; break; }
+        done
+    else
+        FREE_START_MIB="${R_START[1]}"
+    fi
+    if [ "$MODE" = i686 ] || [ "$MODE" = retro ]; then
+        echo
+        read -r -p "Número da partição do outro sistema para o menu de boot (Enter = a que já estava ativa): " CHAIN_PART
+    fi
+fi
+
+# ---------------------------------------------------------------- 3. configuração
+PASS=""; HOSTN=""; NEWUSER="user"
 if [ "$AUTO" = 1 ]; then
     PASS="$(cmdline_get password || echo '')"
     HOSTN="$(cmdline_get hostname || echo memy)"
+    NEWUSER="$(cmdline_get user || echo user)"
     [ -n "$PASS" ] || die "modo automático sem memy.password="
 else
     say "Configuração"
@@ -134,118 +269,67 @@ else
         [[ "$HOSTN" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] && break
         warn "use só letras, números e hífen (até 63 caracteres)"
     done
-    echo "Senha do usuário '$MEMY_USER' (também vale para sudo):"
+    while :; do
+        read -r -p "Nome de usuário [user]: " NEWUSER
+        NEWUSER="${NEWUSER:-user}"
+        [[ "$NEWUSER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] && break
+        warn "use minúsculas, números, _ e - (até 32 caracteres, começando por letra)"
+    done
+    echo "Senha do usuário '$NEWUSER' (também vale para sudo):"
     while :; do
         read -r -s -p "  nova senha: " P1; echo
         read -r -s -p "  repita: " P2; echo
-        [ -n "$P1" ] && [ "${#P1}" -ge 6 ] || { warn "mínimo de 6 caracteres"; continue; }
+        [ -n "$P1" ] || { warn "a senha não pode ficar vazia"; continue; }
         [ "$P1" = "$P2" ] || { warn "as senhas não conferem"; continue; }
         PASS="$P1"; break
     done
+    read -r -p "Entrar direto na área de trabalho, sem pedir a senha no login gráfico? [s/N]: " a
+    case "$a" in s|S|y|Y) AUTOLOGIN=1 ;; esac
 fi
 [[ "$HOSTN" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]] || die "nome de computador inválido: $HOSTN"
 
-say "Resumo"
-echo "  Disco ........ $DISK ($(numfmt --to=iec $((DISK_S * 512))))"
-echo "  Perfis ....... $(cd "$PAYLOAD" && ls -1 *.squashfs 2>/dev/null | sed 's/.squashfs//' | tr '\n' ' ')"
-echo "  Computador ... $HOSTN"
-echo "  Usuário ...... $MEMY_USER"
-if [ "$AUTO" = 1 ] && [ "$(cmdline_get yes || echo 0)" = 1 ]; then
-    :
-elif [ "$AUTO" = 1 ]; then
-    die "modo automático exige memy.yes=1"
-else
-    echo
-    warn "TODOS os dados de $DISK serão apagados."
-    read -r -p "Digite APAGAR para continuar: " ans
-    [ "$ans" = "APAGAR" ] || { echo "cancelado."; exit 0; }
-fi
-
-# ---------------------------------------------------------------- 3. particionamento
-say "Particionando $DISK"
-wipefs -a "$DISK" >/dev/null 2>&1
-sfdisk --wipe always "$DISK" >/dev/null <<EOF || die "falha no sfdisk"
-label: dos
-unit: sectors
-$MIB,$BOOT_S,83,*
-,$AMD64_S,83
-,$I686_S,83
-,,5
-,$RETRO_S,83
-,,83
-EOF
-udevadm settle 2>/dev/null || true
-part() { if [[ "$DISK" =~ [0-9]$ ]]; then echo "${DISK}p$1"; else echo "${DISK}$1"; fi; }
-for k in 1 2 3 5 6; do
-    for _ in $(seq 1 30); do [ -b "$(part "$k")" ] && break; sleep 0.5; partx -u "$DISK" 2>/dev/null || true; done
-    [ -b "$(part "$k")" ] || die "a partição $k não apareceu"
-done
-
-# ---------------------------------------------------------------- 4. formatação e /boot
-say "Formatando"
-[ -f "$PAYLOAD/boot.img.gz" ] || die "falta $PAYLOAD/boot.img.gz"
-gzip -dc "$PAYLOAD/boot.img.gz" | dd of="$(part 1)" bs=4M conv=fsync status=none || die "falha ao gravar a partição de boot"
-e2fsck -fn "$(part 1)" >/dev/null 2>&1 || warn "e2fsck reportou algo na partição de boot (veja depois)"
-mke2fs -q -F -t ext4 -L root-amd64 "$(part 2)"                        || die "mke2fs amd64"
-mke2fs -q -F -t ext4 -O "$COMPAT_FEATURES" -L root-i686  "$(part 3)"  || die "mke2fs i686"
-mke2fs -q -F -t ext4 -O "$COMPAT_FEATURES" -L root-retro "$(part 5)"  || die "mke2fs retro"
-mke2fs -q -F -t ext4 -O "$COMPAT_FEATURES" -L dados      "$(part 6)"  || die "mke2fs dados"
-
-# MBR com o código do syslinux (o sfdisk zera essa área)
-[ -f "$PAYLOAD/mbr.bin" ] || die "falta $PAYLOAD/mbr.bin"
-dd if="$PAYLOAD/mbr.bin" of="$DISK" bs=440 count=1 conv=notrunc status=none || die "falha ao gravar o MBR"
-
-# ---------------------------------------------------------------- 5. perfis
-mkdir -p "$WORK"
-declare -A PART=( [amd64]=2 [i686]=3 [retro]=5 )
-HASH="$(printf '%s' "$PASS" | openssl passwd -6 -stdin)" || die "falha ao gerar o hash da senha"
+make_hash() {   # senha -> hash SHA-512 (openssl novo, mkpasswd ou python)
+    local pw="$1" h
+    h="$(printf '%s' "$pw" | openssl passwd -6 -stdin 2>/dev/null)"
+    [ -n "$h" ] && { echo "$h"; return 0; }
+    h="$(printf '%s' "$pw" | mkpasswd -m sha-512 -s 2>/dev/null)"
+    [ -n "$h" ] && { echo "$h"; return 0; }
+    h="$(printf '%s' "$pw" | python3 -c 'import crypt,sys; print(crypt.crypt(sys.stdin.read(), crypt.mksalt(crypt.METHOD_SHA512)))' 2>/dev/null)"
+    [ -n "$h" ] && { echo "$h"; return 0; }
+    return 1
+}
+HASH="$(make_hash "$PASS")" || die "não consegui gerar o hash da senha (preciso de openssl com -6, mkpasswd ou python3)"
+PASS=""
 LASTCHG=$(( $(date +%s) / 86400 ))
 
-for p in amd64 i686 retro; do
-    sq="$PAYLOAD/$p.squashfs"
-    if [ ! -f "$sq" ]; then warn "a ISO não traz o perfil $p; a partição fica vazia"; continue; fi
-    say "Instalando o perfil $p"
-    mkdir -p "$WORK/src-$p" "$WORK/dst-$p"
-    mount -t squashfs -o ro,loop "$sq" "$WORK/src-$p"   || die "não consegui montar $sq"
-    mount "$(part "${PART[$p]}")" "$WORK/dst-$p"        || die "não consegui montar a partição do perfil $p"
-    rsync -aHAX --numeric-ids "${RSYNC_PROGRESS[@]}" "$WORK/src-$p/" "$WORK/dst-$p/" \
-        || die "falha ao copiar o perfil $p"
-    d="$WORK/dst-$p"
-    # senha e nome do computador, sem executar binários do perfil
-    if [ -f "$d/etc/shadow" ]; then
-        awk -F: -v u="$MEMY_USER" -v h="$HASH" -v l="$LASTCHG" 'BEGIN{OFS=":"} $1==u{$2=h; $3=l} {print}' \
-            "$d/etc/shadow" > "$d/etc/shadow.new" && mv -f "$d/etc/shadow.new" "$d/etc/shadow" && chmod 640 "$d/etc/shadow"
-        chown 0:"$(awk -F: '$1=="shadow"{print $3}' "$d/etc/group")" "$d/etc/shadow" 2>/dev/null || true
-    else
-        warn "perfil $p sem /etc/shadow"
-    fi
-    printf '%s\n' "$HOSTN" > "$d/etc/hostname"
-    printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n' "$HOSTN" > "$d/etc/hosts"
-    : > "$d/etc/machine-id"
-    rm -f "$d"/etc/ssh/ssh_host_* 2>/dev/null || true
-    umount -R "$WORK/src-$p" "$d" || warn "não consegui desmontar o perfil $p"
-done
+umask 077
+{
+    printf 'MODE=%q\n' "$MODE";         printf 'TABLE=%q\n' "$TABLE";       printf 'PLACEMENT=%q\n' "$PLACEMENT"
+    printf 'DISK=%q\n' "$DISK";         printf 'HOSTN=%q\n' "$HOSTN";       printf 'HASH=%q\n' "$HASH"
+    printf 'LASTCHG=%q\n' "$LASTCHG";   printf 'AUTOLOGIN=%q\n' "$AUTOLOGIN"
+    printf 'CHAIN_PART=%q\n' "$CHAIN_PART"; printf 'FREE_START_MIB=%q\n' "$FREE_START_MIB"
+    printf 'NEWUSER=%q\n' "$NEWUSER"
+} > "$CONF"
+trap 'rm -f "$CONF"' EXIT
 
-# ---------------------------------------------------------------- 6. dados e esqueleto da ISO
-say "Preparando a partição de dados"
-mkdir -p "$WORK/dst-dados"
-mount "$(part 6)" "$WORK/dst-dados" || die "não consegui montar a partição de dados"
-for d in Documentos Imagens Musica Videos Downloads; do mkdir -p "$WORK/dst-dados/$d"; done
-chown -R "$MEMY_UID:$MEMY_UID" "$WORK/dst-dados"/*
-# cópia do esqueleto da ISO (sem os perfis): é o que o memy-snapshot usa para gerar novas ISOs
-mkdir -p "$WORK/dst-dados/.memy/iso-skel"
-rsync -a --exclude 'boot.cat' --exclude '/memy/*.squashfs' --exclude '/memy/boot.img.gz' \
-    "$MEDIUM/" "$WORK/dst-dados/.memy/iso-skel/" || warn "não consegui copiar o esqueleto da ISO (o memy-snapshot não vai funcionar)"
-umount -R "$WORK/dst-dados" || true
-
-sync
-say "Instalação concluída."
-echo "O disco $DISK está pronto. Remova a mídia de instalação e reinicie."
-echo "Para dar boot, escolha este disco na BIOS (modo Legacy/CSM)."
+# ---------------------------------------------------------------- 4. plano e confirmação
+say "Plano"
+"$ENGINE" plan "$CONF" || die "o plano não pôde ser montado"
+echo "  Computador ... $HOSTN"
+echo "  Usuário ...... $NEWUSER"
+echo "  Login ........ $([ "$AUTOLOGIN" = 1 ] && echo "automático (sem senha)" || echo "tela de login gráfica")"
 if [ "$AUTO" = 1 ]; then
-    [ "$(cmdline_get poweroff || echo 0)" = 1 ] && { sleep 2; poweroff; }
+    [ "$(cmdline_get yes || echo 0)" = 1 ] || die "modo automático exige memy.yes=1"
 else
-    read -r -p "Pressione Enter para reiniciar... " _
-    reboot
+    echo
+    if [ "$PLACEMENT" = free ]; then
+        read -r -p "Digite INSTALAR para continuar: " ans
+        [ "$ans" = "INSTALAR" ] || { echo "cancelado."; exit 0; }
+    else
+        warn "TODOS os dados de $DISK serão apagados."
+        read -r -p "Digite APAGAR para continuar: " ans
+        [ "$ans" = "APAGAR" ] || { echo "cancelado."; exit 0; }
+    fi
 fi
-exit 0
+
+run_engine run "$CONF"

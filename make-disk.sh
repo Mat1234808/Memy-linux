@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
 # make-disk.sh — cria o disco (imagem .img ou dispositivo) do Memy Linux:
 # particiona, formata, copia os rootfs gerados pelo build-profile.sh e instala o extlinux.
 #

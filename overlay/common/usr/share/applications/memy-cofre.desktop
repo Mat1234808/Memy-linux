@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Cofre (abrir/fechar)
+Comment=Cofre cifrado: a senha é pedida só quando você abre
+Exec=/usr/local/bin/memy-cofre
+Icon=dialog-password
+Terminal=false
+Categories=Utility;Security;

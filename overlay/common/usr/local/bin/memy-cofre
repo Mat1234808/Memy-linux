@@ -1,0 +1,251 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
+#
+# memy-cofre — cofre cifrado sob demanda: um arquivo LUKS1 em /dados/Cofre/cofre.img, aberto só quando
+# a pessoa pede (a senha é pedida ao abrir, como a senha mestra de um gerenciador de senhas).
+# LUKS1 de propósito: abre nos três perfis (o kernel 3.16 e o cryptsetup do Debian 8 não leem LUKS2).
+#
+# Uso: memy-cofre [criar|abrir|fechar|estado]   (sem argumento: abre o menu em janelas)
+# Abre sem root pelo udisksctl; se o udisks recusar, cai para o sudo (pedido de senha em janela).
+
+set -u
+SELF="$(readlink -f "$0")"
+COFRE_DIR="${MEMY_COFRE_DIR:-/dados/Cofre}"
+IMG="$COFRE_DIR/cofre.img"
+MAPNAME="memy-cofre"
+STATE="${XDG_RUNTIME_DIR:-/tmp}/memy-cofre-$(id -u).state"
+export SUDO_ASKPASS=/usr/local/bin/memy-askpass
+
+# ======================================================================= parte privilegiada (root, via sudo)
+mkfs_compat() {   # mkfs_compat <dispositivo>: ext4 com recursos que o kernel 3.16 consegue montar
+    local o
+    for o in "^metadata_csum,^64bit,^orphan_file" "^metadata_csum,^64bit" "^metadata_csum" ""; do
+        if [ -n "$o" ]; then mke2fs -q -F -t ext4 -O "$o" -L Cofre "$1" 2>/dev/null && return 0
+        else mke2fs -q -F -t ext4 -L Cofre "$1" && return 0; fi
+    done
+    return 1
+}
+
+priv_criar() {   # priv_criar <pasta> <imagem> <MiB> <uid> <gid>   (stdin: linha 1 = senha, linha 2 = chave de recuperação ou vazio)
+    local dir="$1" img="$2" size="$3" uid="$4" gid="$5" PW RK kf tmp rc
+    IFS= read -r PW; IFS= read -r RK
+    [ -n "$PW" ] || { echo "senha vazia" >&2; exit 2; }
+    mkdir -p "$dir" && chown "$uid:$gid" "$dir" || exit 2
+    fallocate -l "${size}M" "$img" 2>/dev/null || dd if=/dev/zero of="$img" bs=1M count="$size" 2>/dev/null || exit 2
+    chown "$uid:$gid" "$img"; chmod 600 "$img"
+    if ! printf '%s' "$PW" | cryptsetup luksFormat --type luks1 --cipher aes-xts-plain64 --key-size 512 --hash sha256 \
+            --iter-time 2000 --batch-mode --key-file=- "$img" 2>/dev/null; then
+        # cryptsetup antigo (Debian 8) não conhece "luks1": lá "luks" já é LUKS1
+        printf '%s' "$PW" | cryptsetup luksFormat --type luks --cipher aes-xts-plain64 --key-size 512 --hash sha256 \
+            --iter-time 2000 --batch-mode --key-file=- "$img" || { rm -f "$img"; echo "luksFormat falhou" >&2; exit 3; }
+    fi
+    if ! cryptsetup luksDump "$img" 2>/dev/null | grep -Eq '^Version:[[:space:]]+1'; then
+        rm -f "$img"; echo "O cryptsetup criou LUKS2, que os perfis antigos não leem." >&2; exit 4
+    fi
+    if [ -n "$RK" ]; then
+        kf="$(mktemp)"; chmod 600 "$kf"; printf '%s' "$RK" > "$kf"
+        printf '%s' "$PW" | cryptsetup luksAddKey --key-file=- "$img" "$kf"; rc=$?
+        shred -u "$kf" 2>/dev/null || rm -f "$kf"
+        [ "$rc" -eq 0 ] || { rm -f "$img"; echo "não consegui gravar a chave de recuperação" >&2; exit 5; }
+    fi
+    printf '%s' "$PW" | cryptsetup luksOpen --key-file=- "$img" "$MAPNAME-novo" || { rm -f "$img"; exit 6; }
+    if ! mkfs_compat "/dev/mapper/$MAPNAME-novo"; then cryptsetup luksClose "$MAPNAME-novo"; rm -f "$img"; exit 7; fi
+    tmp="$(mktemp -d)"
+    mount "/dev/mapper/$MAPNAME-novo" "$tmp" && chown "$uid:$gid" "$tmp"; rc=$?
+    umount "$tmp" 2>/dev/null; rmdir "$tmp"
+    cryptsetup luksClose "$MAPNAME-novo"
+    exit "$rc"
+}
+
+priv_abrir() {   # priv_abrir <imagem> <ponto de montagem>   (stdin: senha)
+    local PW
+    IFS= read -r PW
+    printf '%s' "$PW" | cryptsetup luksOpen --key-file=- "$1" "$MAPNAME" || exit 3
+    mkdir -p "$2"
+    mount "/dev/mapper/$MAPNAME" "$2" || { cryptsetup luksClose "$MAPNAME"; exit 4; }
+    exit 0
+}
+
+priv_fechar() {  # priv_fechar <ponto de montagem>
+    umount "$1" || exit 3
+    cryptsetup luksClose "$MAPNAME" || exit 4
+    exit 0
+}
+
+case "${1:-}" in
+    --priv-criar|--priv-abrir|--priv-fechar)
+        [ "$(id -u)" = 0 ] || { echo "só root" >&2; exit 1; }
+        c="$1"; shift
+        case "$c" in --priv-criar) priv_criar "$@" ;; --priv-abrir) priv_abrir "$@" ;; --priv-fechar) priv_fechar "$@" ;; esac ;;
+esac
+
+# ======================================================================= interface (usuário)
+have_gui() { [ -n "${DISPLAY:-}" ] && command -v zenity >/dev/null 2>&1; }
+info() { if have_gui; then zenity --info --no-wrap --title="Cofre" --text="$1" 2>/dev/null; else echo "$1"; fi; }
+err()  { if have_gui; then zenity --error --no-wrap --title="Cofre" --text="$1" 2>/dev/null; else echo "ERRO: $1" >&2; fi; }
+yesno() {   # yesno <texto> [rótulo do sim] [rótulo do não]
+    if have_gui; then zenity --question --no-wrap --title="Cofre" --text="$1" --ok-label="${2:-Sim}" --cancel-label="${3:-Não}" 2>/dev/null
+    else local a; read -r -p "$1 [s/N] " a; case "$a" in s|S|y|Y) return 0 ;; *) return 1 ;; esac; fi
+}
+ask_pass() {
+    if have_gui; then zenity --password --title="Cofre" --text="$1" 2>/dev/null
+    else local p; read -r -s -p "$1 " p </dev/tty; echo >&2; printf '%s' "$p"; fi
+}
+sudo_() { if have_gui; then sudo -A "$@"; else sudo "$@"; fi; }
+with_progress() {   # with_progress <mensagem> <função...>
+    local msg="$1" rcf rc; shift
+    if have_gui; then
+        rcf="$(mktemp)"
+        ( "$@" >/dev/null 2>&1; echo $? > "$rcf" ) | zenity --progress --pulsate --no-cancel --auto-close --title="Cofre" --text="$msg" 2>/dev/null
+        rc="$(cat "$rcf" 2>/dev/null)"; rm -f "$rcf"
+        return "${rc:-1}"
+    fi
+    echo "$msg"; "$@"
+}
+
+save_state() { printf 'METHOD=%q\nMNT=%q\nLOOP=%q\nMAPDEV=%q\n' "$1" "$2" "${3:-}" "${4:-}" > "$STATE"; }
+load_state() { METHOD=""; MNT=""; LOOP=""; MAPDEV=""; [ -f "$STATE" ] && . "$STATE"; }
+is_open()    { load_state; [ -n "$MNT" ] && mountpoint -q "$MNT" 2>/dev/null; }
+show_folder() { command -v xdg-open >/dev/null 2>&1 && xdg-open "$1" >/dev/null 2>&1 & }
+
+# ---- abrir pelo udisks (sem root). Retorna 0 = aberto, 10 = udisks indisponível/sem autorização, 11 = senha errada
+open_udisks() {   # open_udisks <senha>
+    command -v udisksctl >/dev/null 2>&1 || return 10
+    local out loop keyf rc mapdev mnt
+    out="$(LC_ALL=C udisksctl loop-setup -f "$IMG" 2>&1)" || return 10
+    loop="$(printf '%s' "$out" | sed -n 's|.* as \(/dev/loop[0-9]*\)\..*|\1|p')"
+    [ -n "$loop" ] || return 10
+    keyf="$(mktemp -p "${XDG_RUNTIME_DIR:-/dev/shm}")"; chmod 600 "$keyf"; printf '%s' "$1" > "$keyf"
+    out="$(LC_ALL=C udisksctl unlock -b "$loop" --key-file "$keyf" 2>&1)"; rc=$?
+    shred -u "$keyf" 2>/dev/null || rm -f "$keyf"
+    if [ "$rc" -ne 0 ]; then
+        LC_ALL=C udisksctl loop-delete -b "$loop" >/dev/null 2>&1
+        case "$out" in *[Nn]ot\ authorized*|*NotAuthorized*) return 10 ;; esac
+        return 11
+    fi
+    mapdev="$(printf '%s' "$out" | sed -n 's|^Unlocked .* as \(/dev/[^ ]*\)\.$|\1|p')"
+    out="$(LC_ALL=C udisksctl mount -b "$mapdev" 2>&1)"; rc=$?
+    mnt="$(printf '%s' "$out" | sed -n 's|^Mounted .* at \(.*\)\.$|\1|p')"
+    if [ "$rc" -ne 0 ] || [ -z "$mnt" ]; then
+        LC_ALL=C udisksctl lock -b "$loop" >/dev/null 2>&1; LC_ALL=C udisksctl loop-delete -b "$loop" >/dev/null 2>&1
+        return 10
+    fi
+    save_state udisks "$mnt" "$loop" "$mapdev"
+    return 0
+}
+
+open_sudo() {   # open_sudo <senha>: retorna 0 ou 11 (senha errada) ou outro erro
+    local mnt="$HOME/Cofre" rc
+    mkdir -p "$mnt"
+    printf '%s\n' "$1" | sudo_ "$SELF" --priv-abrir "$IMG" "$mnt"; rc=$?
+    [ "$rc" -eq 3 ] && return 11
+    [ "$rc" -eq 0 ] && save_state sudo "$mnt"
+    return "$rc"
+}
+
+open_cofre() {   # open_cofre <senha>
+    local rc
+    open_udisks "$1"; rc=$?
+    { [ "$rc" -eq 0 ] || [ "$rc" -eq 11 ]; } && return "$rc"
+    open_sudo "$1"
+}
+
+cmd_abrir() {
+    [ -f "$IMG" ] || { err "Não achei o cofre ($IMG). Use “Criar”."; return 1; }
+    if is_open; then show_folder "$MNT"; return 0; fi
+    local tries=0 pw rc
+    while [ "$tries" -lt 3 ]; do
+        pw="$(ask_pass "Senha do cofre:")" || return 1
+        tries=$((tries + 1))
+        [ -n "$pw" ] || continue
+        with_progress "Abrindo o cofre..." open_cofre "$pw"; rc=$?
+        pw=""
+        if [ "$rc" -eq 0 ]; then load_state; show_folder "$MNT"; return 0; fi
+        [ "$rc" -eq 11 ] && { err "Senha incorreta."; continue; }
+        err "Não consegui abrir o cofre (código $rc)."; return 1
+    done
+    err "Senha incorreta três vezes."
+    return 1
+}
+
+close_udisks() {
+    LC_ALL=C udisksctl unmount -b "$MAPDEV" >/dev/null 2>&1 || return 1
+    LC_ALL=C udisksctl lock -b "$LOOP" >/dev/null 2>&1
+    LC_ALL=C udisksctl loop-delete -b "$LOOP" >/dev/null 2>&1
+    return 0
+}
+
+cmd_fechar() {
+    is_open || { info "O cofre já está fechado."; return 0; }
+    sync
+    local rc=0
+    if [ "$METHOD" = udisks ]; then close_udisks || rc=1
+    else sudo_ "$SELF" --priv-fechar "$MNT" || rc=1; fi
+    if [ "$rc" -ne 0 ]; then err "Não consegui fechar o cofre. Feche os arquivos que estão abertos dentro dele e tente de novo."; return 1; fi
+    rm -f "$STATE"
+    info "Cofre fechado."
+}
+
+make_cofre() {   # make_cofre <MiB> <senha> <chave de recuperação ou vazio>   (roda com o progresso)
+    printf '%s\n%s\n' "$2" "$3" | sudo_ "$SELF" --priv-criar "$COFRE_DIR" "$IMG" "$1" "$(id -u)" "$(id -g)"
+}
+
+cmd_criar() {
+    [ -e "$IMG" ] && { err "Já existe um cofre em $IMG."; return 1; }
+    [ -d "$(dirname "$COFRE_DIR")" ] || { err "A pasta $(dirname "$COFRE_DIR") não existe (sessão ao vivo?). O cofre vive em /dados, que só existe no Memy instalado."; return 1; }
+    local free max def size p1 p2 rk="" rc
+    free="$(df -Pm "$(dirname "$COFRE_DIR")" | awk 'NR==2{print $4}')"
+    max=$(( free - 256 ))
+    [ "$max" -ge 64 ] || { err "Pouco espaço livre em /dados (${free} MiB)."; return 1; }
+    def=1024; [ "$def" -gt "$max" ] && def="$max"
+    if have_gui; then
+        size="$(zenity --scale --title="Cofre" --text="Tamanho do cofre (MiB). Espaço livre: ${free} MiB." --min-value=64 --max-value="$max" --value="$def" --step=64 2>/dev/null)" || return 1
+    else read -r -p "Tamanho do cofre em MiB [$def]: " size; size="${size:-$def}"; fi
+    [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -ge 64 ] && [ "$size" -le "$max" ] || { err "Tamanho inválido."; return 1; }
+    while :; do
+        p1="$(ask_pass "Escolha a senha do cofre. Sem ela, os dados NÃO podem ser recuperados:")" || return 1
+        [ -n "$p1" ] || { err "A senha não pode ficar vazia."; continue; }
+        p2="$(ask_pass "Repita a senha:")" || return 1
+        [ "$p1" = "$p2" ] && break
+        err "As senhas não conferem."
+    done
+    if yesno "Gerar uma chave de recuperação? Ela abre o cofre se você esquecer a senha. Anote-a e guarde fora do computador." "Gerar" "Não gerar"; then
+        rk="$(head -c 24 /dev/urandom | base64)"
+    fi
+    with_progress "Criando o cofre (isso pode demorar)..." make_cofre "$size" "$p1" "$rk"; rc=$?
+    p1=""; p2=""
+    if [ "$rc" -ne 0 ]; then err "Não consegui criar o cofre (código $rc)."; return 1; fi
+    [ -n "$rk" ] && info "Chave de recuperação (anote agora; ela não será mostrada de novo):\n\n$rk"
+    info "Cofre criado em $IMG."
+    yesno "Abrir o cofre agora?" "Abrir" "Depois" && cmd_abrir
+    return 0
+}
+
+cmd_estado() { if is_open; then echo "aberto em $MNT"; elif [ -f "$IMG" ]; then echo "fechado"; else echo "não existe"; fi; }
+
+cmd_menu() {
+    if is_open; then
+        local out
+        out="$(zenity --question --no-wrap --title="Cofre" --text="O cofre está aberto em:\n$MNT" \
+            --ok-label="Fechar o cofre" --cancel-label="Deixar aberto" --extra-button="Abrir a pasta" 2>/dev/null)"
+        case $? in
+            0) cmd_fechar ;;
+            *) [ "$out" = "Abrir a pasta" ] && show_folder "$MNT" ;;
+        esac
+    elif [ -f "$IMG" ]; then cmd_abrir
+    else
+        yesno "Você ainda não tem um cofre. Criar um agora?" "Criar" "Cancelar" && cmd_criar
+    fi
+}
+
+case "${1:-menu}" in
+    criar)  cmd_criar ;;
+    abrir)  cmd_abrir ;;
+    fechar) cmd_fechar ;;
+    estado) cmd_estado ;;
+    menu)   if have_gui; then cmd_menu; else
+                if is_open; then cmd_estado; elif [ -f "$IMG" ]; then cmd_abrir; else cmd_criar; fi
+            fi ;;
+    *) echo "uso: memy-cofre [criar|abrir|fechar|estado]" >&2; exit 2 ;;
+esac

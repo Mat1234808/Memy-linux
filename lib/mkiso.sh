@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
 # lib/mkiso.sh — função compartilhada pelo build-iso.sh e pelo memy-snapshot.
 # Uso (depois de "source"):  memy_mkiso <arvore> <saida.iso> [volid]
 #

@@ -1,0 +1,22 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
+# Instala um arquivo .deb com as dependências. Aberto pelo gerenciador de arquivos (duplo clique).
+f="${1:-}"
+if [ ! -f "$f" ]; then echo "arquivo não encontrado: $f"; read -r -p "Enter para fechar... " _; exit 1; fi
+f="$(readlink -f "$f")"
+echo "Instalando: $f"
+echo
+sudo apt-get update -qq || echo "(sem rede: as dependências que faltarem não poderão ser instaladas)"
+ver="$(dpkg-query -W -f='${Version}' apt 2>/dev/null)"
+if dpkg --compare-versions "${ver:-0}" ge 1.1; then
+    sudo apt-get install -y "$f"
+else   # apt antigo (Debian 8) não aceita arquivo local
+    sudo dpkg -i "$f"
+    sudo apt-get -f install -y
+fi
+rc=$?
+echo
+if [ "$rc" -eq 0 ]; then echo "Pronto."; else echo "Falhou (código $rc). Leia as mensagens acima."; fi
+read -r -p "Pressione Enter para fechar... " _
+exit "$rc"

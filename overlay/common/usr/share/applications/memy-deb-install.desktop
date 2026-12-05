@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Instalar pacote .deb
+Exec=/usr/local/bin/memy-deb-install %f
+Icon=system-software-install
+Terminal=true
+NoDisplay=true
+MimeType=application/vnd.debian.binary-package;application/x-deb;application/x-debian-package;

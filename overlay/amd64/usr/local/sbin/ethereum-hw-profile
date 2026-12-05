@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
 set -eu
 
 MEM_KB=$(awk '/MemTotal:/ {print $2}' /proc/meminfo)
@@ -63,10 +65,11 @@ else
 fi
 
 mkdir -p /etc/lightdm/lightdm.conf.d
-if id -u user >/dev/null 2>&1; then
+U="$(cat /etc/memy/user 2>/dev/null || echo user)"
+if id -u "$U" >/dev/null 2>&1 && [ -e /etc/memy/autologin ]; then
     cat > /etc/lightdm/lightdm.conf.d/50-ethereum-session.conf << CONF
 [Seat:*]
-autologin-user=user
+autologin-user=$U
 autologin-user-timeout=0
 user-session=$PROFILE
 greeter-session=lightdm-gtk-greeter

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Copyright (C) 2026 Memy Linux contributors */
 /*
  * Memy automatic CPU profile selector for Syslinux COM32.
  * The module is compiled as 32-bit i386 code and runs before any Linux kernel.

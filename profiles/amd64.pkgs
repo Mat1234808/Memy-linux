@@ -117,3 +117,30 @@ alsa-utils
 squashfs-tools
 xorriso
 rsync
+
+# Boot do amd64 instalado sozinho (BIOS legacy + UEFI). Sem os metapacotes grub-pc/grub-efi-amd64 (um conflita com o outro).
+grub-common
+grub-pc-bin
+grub-efi-amd64-bin
+dosfstools
+# Secure Boot (shim e GRUB assinados pelo Debian)
+shim-signed
+grub-efi-amd64-signed
+mokutil
+# Dual boot: os-prober acha os outros sistemas; efibootmgr cria a entrada na NVRAM
+os-prober
+# Live (boot=live pela ISO), instalador e proteção contra falta de RAM
+live-boot
+python3-gi
+gir1.2-gtk-3.0
+x11-xkb-utils
+xkb-data
+tzdata
+parted
+earlyoom
+efibootmgr
+
+# Cofre cifrado sob demanda (memy-cofre)
+cryptsetup
+udisks2
+zenity

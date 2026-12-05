@@ -31,7 +31,7 @@ iceweasel-l10n-pt-br
 ca-certificates
 
 # Documentos, escritorio leve, imagens e compactadores
-epdfview
+mupdf
 gpicview
 leafpad
 abiword
@@ -59,3 +59,14 @@ firmware-libertas
 firmware-zd1211
 bluez-firmware
 
+# Instalador de 32 bits (o retro iniciado em modo texto pelo live-boot)
+live-boot
+parted
+rsync
+whois
+kbd
+
+# Cofre cifrado sob demanda (memy-cofre)
+cryptsetup
+udisks2
+zenity

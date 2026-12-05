@@ -1,0 +1,17 @@
+[Unit]
+Description=Instalador do Memy Linux (modo texto)
+ConditionKernelCommandLine=memy.installer=1
+After=systemd-user-sessions.service
+Conflicts=getty@tty1.service
+
+[Service]
+Type=idle
+ExecStart=/bin/bash -c '/usr/local/sbin/memy-install; echo; echo "Instalador encerrado. Digite reboot ou poweroff."; exec /bin/bash -l'
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target

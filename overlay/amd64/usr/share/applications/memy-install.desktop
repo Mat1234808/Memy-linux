@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Instalar o Memy Linux
+Comment=Instala o Memy Linux neste computador
+Exec=/usr/local/sbin/memy-install-gui
+Icon=system-software-install
+Terminal=false
+Categories=System;

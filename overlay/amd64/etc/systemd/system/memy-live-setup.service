@@ -1,0 +1,11 @@
+[Unit]
+Description=Prepara a sessao live do Memy Linux
+ConditionPathExists=/run/live/medium
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/memy-live-setup
+
+[Install]
+WantedBy=multi-user.target

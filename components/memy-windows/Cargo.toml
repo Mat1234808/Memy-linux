@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Incremental x86-64 PE parser for the Memy Windows prototype"
+license = "GPL-2.0-or-later"
 
 [lib]
 name = "memy_pe_loader"

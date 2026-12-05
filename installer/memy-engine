@@ -1,0 +1,645 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
+#
+# memy-engine — motor do instalador do Memy Linux (usado pelo memy-install e, no futuro, por jobs do Calamares).
+#
+# Subcomandos:
+#   run <conf>                      instala; o andamento é gravado no disco e a instalação pode ser retomada
+#   resume <disco>                  retoma uma instalação interrompida
+#   plan <conf>                     mostra o que será feito, sem alterar nada
+#   scan                            lista instalações incompletas: disco <TAB> modo <TAB> último registro
+#   need <modo> <tabela> <colocação> disco mínimo em MiB
+#   regions <disco>                 espaços livres: início_MiB tamanho_MiB
+#
+# Arquivo de configuração (shell, gerado pelo memy-install com printf %q):
+#   MODE=all|amd64|i686|retro   TABLE=gpt|mbr (amd64, só com PLACEMENT=wipe)   PLACEMENT=wipe|free
+#   DISK=/dev/sdX   HOSTN=nome   HASH='$6$...'   LASTCHG=dias   AUTOLOGIN=0|1
+#   CHAIN_PART=N (free + i686/retro: partição do outro sistema)   FREE_START_MIB=N (opcional)
+#   XKBLAYOUT=br XKBVARIANT=abnt2 (teclado)   TIMEZONE=America/Sao_Paulo (fuso)   NEWUSER=nome (usuário; padrão user)
+#
+# Para interfaces: linhas "@@ETAPA nome" e "@@ERRO mensagem".
+#
+# Compatível com bash 4.3 e util-linux/e2fsprogs/parted do Debian 8 (para rodar no ambiente de 32 bits).
+
+set -uo pipefail
+
+MEDIUM="${MEMY_MEDIUM:-}"
+if [ -z "$MEDIUM" ]; then
+    for m in /run/live/medium /lib/live/mount/medium; do [ -d "$m/memy" ] && { MEDIUM="$m"; break; }; done
+fi
+MEDIUM="${MEDIUM:-/run/live/medium}"
+PAYLOAD="$MEDIUM/memy"
+WORK=/mnt/memy-install
+TMPJ=/run/memy-engine
+JNAME=".memy-install"
+MEMY_USER=user
+MEMY_UID=1000
+
+BOOT_MIB=480
+AMD64_MIB=10240
+I686_MIB=6144
+RETRO_MIB=4096
+ESP_MIB=512
+DADOS_MIN_MIB=1024
+COMPAT_FEATURES="^metadata_csum,^64bit,^orphan_file"
+
+say()  { printf '\n==> %s\n' "$*"; }
+warn() { printf '!!! %s\n' "$*" >&2; }
+die()  { printf '@@ERRO %s\n' "$*" >&2; exit 1; }
+
+cleanup() {
+    set +e
+    sync
+    local d
+    for d in "$WORK"/src-* "$WORK"/dst-* "$WORK"/dados "$TMPJ"/scan; do
+        [ -d "$d" ] && { umount -R "$d" 2>/dev/null || umount -R -l "$d" 2>/dev/null; }
+    done
+    rmdir "$WORK"/* "$WORK" 2>/dev/null
+}
+trap cleanup EXIT
+
+# ---------------------------------------------------------------- utilidades
+root_mib() { case "$1" in amd64) echo "$AMD64_MIB" ;; i686) echo "$I686_MIB" ;; retro) echo "$RETRO_MIB" ;; esac; }
+
+need_mib() {   # need_mib <modo> <tabela> <colocação>
+    local m="$1" t="$2" pl="$3"
+    case "$m" in
+        all)   echo $((1 + BOOT_MIB + AMD64_MIB + I686_MIB + RETRO_MIB + DADOS_MIN_MIB + 4)) ;;
+        amd64) if [ "$pl" = free ]; then echo $((AMD64_MIB + DADOS_MIN_MIB + 4))
+               elif [ "$t" = gpt ]; then echo $((2 + ESP_MIB + AMD64_MIB + DADOS_MIN_MIB + 4))
+               else echo $((1 + ESP_MIB + AMD64_MIB + DADOS_MIN_MIB + 4)); fi ;;
+        i686|retro) echo $((1 + BOOT_MIB + $(root_mib "$m") + DADOS_MIN_MIB + 4)) ;;
+        *) echo 0 ;;
+    esac
+}
+
+squash_of() {   # amd64 e retro ficam em pastas próprias (live e live32): são também os ambientes ao vivo
+    if [ "$1" = amd64 ] && [ -f "$PAYLOAD/live/filesystem.squashfs" ]; then echo "$PAYLOAD/live/filesystem.squashfs"
+    elif [ "$1" = retro ] && [ -f "$PAYLOAD/live32/filesystem.squashfs" ]; then echo "$PAYLOAD/live32/filesystem.squashfs"
+    else echo "$PAYLOAD/$1.squashfs"; fi
+}
+free_disk_mounts() {   # desmonta o que o desktop do live montou sozinho no disco de destino
+    local m
+    for m in $(awk -v d="$DISK" '$1 ~ "^" d {print $2}' /proc/mounts | grep -v "^$WORK"); do umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null; done
+}
+
+part() { if [[ "$DISK" =~ [0-9]$ ]]; then echo "${DISK}p$1"; else echo "${DISK}$1"; fi; }
+pn()   { local v="PN_$1"; echo "${!v:-}"; }
+
+load_conf() {
+    # shellcheck disable=SC1090
+    . "$1" || die "não consegui ler a configuração $1"
+    MODE="${MODE:-all}"; TABLE="${TABLE:-gpt}"; PLACEMENT="${PLACEMENT:-wipe}"
+    DISK="${DISK:-}"; HOSTN="${HOSTN:-memy}"; HASH="${HASH:-}"; LASTCHG="${LASTCHG:-0}"
+    AUTOLOGIN="${AUTOLOGIN:-0}"; CHAIN_PART="${CHAIN_PART:-}"; FREE_START_MIB="${FREE_START_MIB:-}"
+    XKBLAYOUT="${XKBLAYOUT:-}"; XKBVARIANT="${XKBVARIANT:-}"; TIMEZONE="${TIMEZONE:-}"; NEWUSER="${NEWUSER:-user}"
+    [[ "$NEWUSER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "nome de usuário inválido (use minúsculas, números, _ e -; até 32 caracteres)"
+    case "$NEWUSER" in
+        root|daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|gnats|nobody|messagebus|sshd|lightdm|polkitd|_apt|systemd-*|avahi*|postfix|mysql|dbus|shadow|sudo|adm|staff|users|video|audio|disk|dip|plugdev|netdev|cdrom)
+            die "o nome de usuário \"$NEWUSER\" é reservado pelo sistema" ;;
+    esac
+    [[ "$XKBLAYOUT"  =~ ^[A-Za-z0-9_,-]*$ ]] || die "XKBLAYOUT inválido"
+    [[ "$XKBVARIANT" =~ ^[A-Za-z0-9_,-]*$ ]] || die "XKBVARIANT inválido"
+    [[ "$TIMEZONE"   =~ ^[A-Za-z0-9_/+-]*$ ]] && [[ "$TIMEZONE" != *..* ]] || die "TIMEZONE inválido"
+    [ -n "${2:-}" ] && DISK="$2"   # na retomada, o nome do dispositivo pode ter mudado
+    case "$MODE" in all|amd64|i686|retro) ;; *) die "MODE inválido: $MODE" ;; esac
+    case "$TABLE" in gpt|mbr) ;; *) die "TABLE inválido: $TABLE" ;; esac
+    case "$PLACEMENT" in wipe|free) ;; *) die "PLACEMENT inválido: $PLACEMENT" ;; esac
+    [ "$MODE" = all ] && [ "$PLACEMENT" = free ] && die "os três perfis não suportam instalar ao lado de outro sistema"
+    [ -b "$DISK" ] || die "$DISK não é um dispositivo de bloco"
+    [ -n "$HASH" ] || die "configuração sem HASH da senha"
+    if [ "$MODE" = all ]; then PROF_LIST="amd64 i686 retro"; else PROF_LIST="$MODE"; fi
+}
+
+# ---------------------------------------------------------------- registro de etapas
+# O registro fica em $TMPJ (RAM) até a partição "dados" existir; depois é copiado para ela e usado de lá.
+JDIR="$TMPJ"
+j_has()  { grep -qxF "$1" "$JDIR/state" 2>/dev/null; }
+j_mark() { printf '%s\n' "$1" >> "$JDIR/state"; sync; }
+j_attach() {
+    mkdir -p "$WORK/dados/$JNAME" || return 1
+    cp -a "$TMPJ"/. "$WORK/dados/$JNAME/" || return 1
+    chmod 700 "$WORK/dados/$JNAME"
+    JDIR="$WORK/dados/$JNAME"
+    sync
+}
+run_stage() {   # run_stage <nome> <função> [args]
+    local name="$1"; shift
+    if j_has "done:$name"; then say "etapa $name: já concluída, pulando"; return 0; fi
+    say "etapa: $name"
+    echo "@@ETAPA $name"
+    "$@" || die "falha na etapa $name"
+    j_mark "done:$name"
+}
+save_layout() {
+    local v
+    : > "$JDIR/layout.env"
+    for v in TABLE DISK_PT P_BOOT P_BIOS P_ESP P_DADOS PN_amd64 PN_i686 PN_retro ESP_EXISTING CHAIN_PART PREV_ACTIVE PTUUID; do
+        printf '%s=%q\n' "$v" "${!v:-}" >> "$JDIR/layout.env"
+    done
+}
+
+# ---------------------------------------------------------------- parted
+disk_pt()  { parted -sm "$DISK" print 2>/dev/null | awk -F: 'NR==2{print $6; exit}'; }
+pnums()    { parted -sm "$DISK" print 2>/dev/null | awk -F: '/^[0-9]+:/{print $1}'; }
+mk() {   # mk <argumentos do mkpart>: cria a partição e imprime o número dela
+    local before after n
+    before="$(pnums)"
+    parted -s -a optimal "$DISK" mkpart "$@" >/dev/null 2>&1 || { warn "parted mkpart $* falhou"; return 1; }
+    partprobe "$DISK" 2>/dev/null
+    udevadm settle 2>/dev/null
+    after="$(pnums)"
+    n="$(printf '%s\n' "$after" | grep -vxF -f <(printf '%s\n' "$before") | tail -1)"
+    [ -n "$n" ] || { warn "não identifiquei a partição criada"; return 1; }
+    echo "$n"
+}
+free_regions() {   # início e tamanho em MiB de cada espaço livre com 64 MiB ou mais
+    parted -sm "$DISK" unit MiB print free 2>/dev/null | awk -F: '$5 ~ /^free/ {
+        s=$2; e=$3; sub(/MiB/,"",s); sub(/MiB/,"",e)
+        a=int(s+0); if (a < s+0) a++
+        b=int(e+0)-1
+        if (b-a >= 64) print a, b-a }'
+}
+
+# ---------------------------------------------------------------- verificações do modo "instalar ao lado"
+free_check() {
+    local need r d used ext
+    command -v parted >/dev/null || { warn "falta o parted"; return 1; }
+    DISK_PT="$(disk_pt)"
+    case "$DISK_PT" in
+        msdos) TABLE=mbr ;;
+        gpt)   TABLE=gpt ;;
+        *) warn "$DISK não tem uma tabela de partições reconhecida (disco vazio? use 'apagar o disco')"; return 1 ;;
+    esac
+    for d in $(lsblk -nrpo NAME,TYPE "$DISK" 2>/dev/null | awk '$2=="part"{print $1}'); do
+        if [ "$(blkid -o value -s TYPE "$d" 2>/dev/null)" = "BitLocker" ]; then
+            warn "$d usa BitLocker: suspenda ou remova a proteção antes de instalar ao lado"; return 1
+        fi
+    done
+    need="$(need_mib "$MODE" "$TABLE" free)"
+    if [ -n "$FREE_START_MIB" ]; then r="$(free_regions | awk -v s="$FREE_START_MIB" '$1==s')"
+    else r="$(free_regions | sort -k2 -n -r | head -1)"; fi
+    [ -n "$r" ] || { warn "não achei espaço livre em $DISK (reduza uma partição antes, com GParted ou o Windows)"; return 1; }
+    FREE_START="${r%% *}"; FREE_SIZE="${r##* }"
+    [ "$FREE_SIZE" -ge "$need" ] || { warn "o espaço livre ($FREE_SIZE MiB) é menor que o necessário ($need MiB)"; return 1; }
+    PREV_ACTIVE="$(parted -sm "$DISK" print 2>/dev/null | awk -F: '/^[0-9]+:/ && $7 ~ /boot/ {printf "%s ", $1}')"
+    FREE_SLOTS=99; ESP_PART=""
+    if [ "$DISK_PT" = msdos ]; then
+        used="$(LC_ALL=C parted -s "$DISK" print 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && ($5=="primary"||$5=="extended"){n++} END{print n+0}')"
+        ext="$(LC_ALL=C parted -s "$DISK" print 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $5=="extended"{n++} END{print n+0}')"
+        FREE_SLOTS=$((4 - used))
+    else
+        ext=0
+    fi
+    case "$MODE:$DISK_PT" in
+        amd64:gpt)
+            [ -d /sys/firmware/efi ] || { warn "dual boot em UEFI exige iniciar o instalador em modo UEFI"; return 1; }
+            ESP_PART="$(parted -sm "$DISK" print 2>/dev/null | awk -F: '/^[0-9]+:/ && $7 ~ /esp/ {print $1; exit}')"
+            [ -n "$ESP_PART" ] || { warn "não achei a partição EFI de $DISK para reaproveitar"; return 1; } ;;
+        amd64:msdos)
+            [ "$FREE_SLOTS" -ge 2 ] || { warn "faltam entradas primárias livres no MBR (preciso de 2, há $FREE_SLOTS)"; return 1; } ;;
+        i686:msdos|retro:msdos)
+            if [ "$FREE_SLOTS" -lt 2 ] || { [ "$FREE_SLOTS" -lt 3 ] && [ "$ext" -gt 0 ]; }; then
+                warn "o MBR não tem entradas livres suficientes (livres: $FREE_SLOTS; partição estendida existente: $ext). Reorganize antes."; return 1
+            fi
+            CHAIN_PART="${CHAIN_PART:-${PREV_ACTIVE%% *}}"
+            [ -n "$CHAIN_PART" ] || { warn "não sei qual partição é o outro sistema: informe CHAIN_PART"; return 1; } ;;
+        *) warn "i686 e retro só instalam ao lado em disco MBR/BIOS"; return 1 ;;
+    esac
+    return 0
+}
+
+# ---------------------------------------------------------------- plano (não altera nada)
+cmd_plan() {
+    load_conf "$1"
+    local sz; sz=$(( $(blockdev --getsize64 "$DISK") / 1048576 ))
+    echo "Disco: $DISK (${sz} MiB)"
+    echo "Perfis: $PROF_LIST"
+    echo "Usuário: $NEWUSER"
+    if [ "$PLACEMENT" = wipe ]; then
+        echo "TODO o conteúdo do disco será apagado."
+        [ "$sz" -ge "$(need_mib "$MODE" "$TABLE" wipe)" ] || die "disco pequeno: precisa de $(need_mib "$MODE" "$TABLE" wipe) MiB"
+        echo "Partições que serão criadas:"
+        case "$MODE" in
+            all)   echo "  memy-boot ${BOOT_MIB} MiB, root-amd64 ${AMD64_MIB} MiB, root-i686 ${I686_MIB} MiB, root-retro ${RETRO_MIB} MiB, dados (resto)" ;;
+            amd64) [ "$TABLE" = gpt ] && echo "  bios_grub 1 MiB, EFI ${ESP_MIB} MiB, root-amd64 ${AMD64_MIB} MiB, dados (resto)" \
+                                      || echo "  EFI ${ESP_MIB} MiB (MBR), root-amd64 ${AMD64_MIB} MiB, dados (resto)" ;;
+            *)     echo "  memy-boot ${BOOT_MIB} MiB, root-$MODE $(root_mib "$MODE") MiB, dados (resto)" ;;
+        esac
+    else
+        free_check || die "não dá para instalar ao lado neste disco"
+        echo "Nada do que já existe no disco será apagado ou redimensionado."
+        echo "Será usado o espaço livre de ${FREE_SIZE} MiB a partir de ${FREE_START} MiB."
+        echo "Partições novas: root-$MODE $(root_mib "$MODE") MiB, dados (resto do espaço)$( [ "$MODE" != amd64 ] && echo ", memy-boot ${BOOT_MIB} MiB")"
+        case "$MODE:$DISK_PT" in
+            amd64:gpt) echo "A partição EFI $ESP_PART existente será reaproveitada, sem formatar; o GRUB entra em EFI/memy." ;;
+            amd64:msdos) echo "O GRUB será gravado no MBR; o menu inclui os outros sistemas que o os-prober achar." ;;
+            *) echo "O código de boot do MBR será trocado pelo do syslinux e a nossa partição fica ativa."
+               echo "O menu ganha uma entrada para a partição $CHAIN_PART (outro sistema)." ;;
+        esac
+        echo "Antes de alterar, os 2 primeiros MiB do disco (MBR e tabela GPT) são salvos em $JNAME/ na partição dados."
+        echo "Dica: desative a Inicialização Rápida do Windows para o outro sistema não ficar hibernado."
+    fi
+}
+
+# ---------------------------------------------------------------- etapa: particionar
+part_wipe() {
+    local e
+    wipefs -a "$DISK" >/dev/null 2>&1
+    case "$MODE:$TABLE" in
+        all:*)
+            parted -s "$DISK" mklabel msdos || return 1
+            P_BOOT="$(mk primary ext4 1MiB $((1 + BOOT_MIB))MiB)" || return 1
+            PN_amd64="$(mk primary ext4 $((1 + BOOT_MIB))MiB $((1 + BOOT_MIB + AMD64_MIB))MiB)" || return 1
+            e=$((1 + BOOT_MIB + AMD64_MIB + I686_MIB))
+            PN_i686="$(mk primary ext4 $((1 + BOOT_MIB + AMD64_MIB))MiB ${e}MiB)" || return 1
+            mk extended ${e}MiB 100% >/dev/null || return 1
+            PN_retro="$(mk logical ext4 $((e + 1))MiB $((e + 1 + RETRO_MIB))MiB)" || return 1
+            P_DADOS="$(mk logical ext4 $((e + 2 + RETRO_MIB))MiB 100%)" || return 1
+            parted -s "$DISK" set "$P_BOOT" boot on || return 1 ;;
+        amd64:gpt)
+            parted -s "$DISK" mklabel gpt || return 1
+            P_BIOS="$(mk biosgrub 1MiB 2MiB)" || return 1
+            parted -s "$DISK" set "$P_BIOS" bios_grub on || return 1
+            P_ESP="$(mk MEMYESP fat32 2MiB $((2 + ESP_MIB))MiB)" || return 1
+            parted -s "$DISK" set "$P_ESP" esp on || return 1
+            PN_amd64="$(mk root-amd64 ext4 $((2 + ESP_MIB))MiB $((2 + ESP_MIB + AMD64_MIB))MiB)" || return 1
+            P_DADOS="$(mk dados ext4 $((2 + ESP_MIB + AMD64_MIB))MiB 100%)" || return 1 ;;
+        amd64:mbr)
+            parted -s "$DISK" mklabel msdos || return 1
+            P_ESP="$(mk primary fat32 1MiB $((1 + ESP_MIB))MiB)" || return 1
+            parted -s "$DISK" set "$P_ESP" esp on || return 1
+            parted -s "$DISK" set "$P_ESP" boot on || return 1
+            PN_amd64="$(mk primary ext4 $((1 + ESP_MIB))MiB $((1 + ESP_MIB + AMD64_MIB))MiB)" || return 1
+            P_DADOS="$(mk primary ext4 $((1 + ESP_MIB + AMD64_MIB))MiB 100%)" || return 1 ;;
+        i686:*|retro:*)
+            parted -s "$DISK" mklabel msdos || return 1
+            P_BOOT="$(mk primary ext4 1MiB $((1 + BOOT_MIB))MiB)" || return 1
+            e="$(mk primary ext4 $((1 + BOOT_MIB))MiB $((1 + BOOT_MIB + $(root_mib "$MODE")))MiB)" || return 1
+            eval "PN_$MODE=\$e"
+            P_DADOS="$(mk primary ext4 $((1 + BOOT_MIB + $(root_mib "$MODE")))MiB 100%)" || return 1
+            parted -s "$DISK" set "$P_BOOT" boot on || return 1 ;;
+    esac
+}
+
+part_free() {
+    local s end r n
+    free_check || return 1
+    s="$FREE_START"; end=$((FREE_START + FREE_SIZE)); r="$(root_mib "$MODE")"
+    case "$MODE:$DISK_PT" in
+        amd64:gpt)
+            PN_amd64="$(mk root-amd64 ext4 ${s}MiB $((s + r))MiB)" || return 1
+            P_DADOS="$(mk dados ext4 $((s + r))MiB ${end}MiB)" || return 1
+            P_ESP="$ESP_PART"; ESP_EXISTING=1 ;;
+        amd64:msdos)
+            PN_amd64="$(mk primary ext4 ${s}MiB $((s + r))MiB)" || return 1
+            P_DADOS="$(mk primary ext4 $((s + r))MiB ${end}MiB)" || return 1 ;;
+        i686:msdos|retro:msdos)
+            P_BOOT="$(mk primary ext4 ${s}MiB $((s + BOOT_MIB))MiB)" || return 1
+            if [ "$FREE_SLOTS" -ge 3 ]; then
+                n="$(mk primary ext4 $((s + BOOT_MIB))MiB $((s + BOOT_MIB + r))MiB)" || return 1
+                P_DADOS="$(mk primary ext4 $((s + BOOT_MIB + r))MiB ${end}MiB)" || return 1
+            else
+                mk extended $((s + BOOT_MIB))MiB ${end}MiB >/dev/null || return 1
+                n="$(mk logical ext4 $((s + BOOT_MIB + 1))MiB $((s + BOOT_MIB + 1 + r))MiB)" || return 1
+                P_DADOS="$(mk logical ext4 $((s + BOOT_MIB + 2 + r))MiB ${end}MiB)" || return 1
+            fi
+            eval "PN_$MODE=\$n"
+            for n in $PREV_ACTIVE; do parted -s "$DISK" set "$n" boot off; done
+            parted -s "$DISK" set "$P_BOOT" boot on || return 1 ;;
+    esac
+}
+
+stage_partition() {
+    local sz k
+    sz=$(( $(blockdev --getsize64 "$DISK") / 1048576 ))
+    [ "$sz" -ge "$(need_mib "$MODE" "$TABLE" "$PLACEMENT")" ] || { warn "disco pequeno"; return 1; }
+    mkdir -p "$TMPJ"
+    dd if="$DISK" of="$TMPJ/ptable-backup-first-2MiB.img" bs=1M count=2 2>/dev/null
+    P_BOOT=""; P_BIOS=""; P_ESP=""; P_DADOS=""; PN_amd64=""; PN_i686=""; PN_retro=""
+    ESP_EXISTING=0; DISK_PT=""; PREV_ACTIVE="${PREV_ACTIVE:-}"
+    if [ "$PLACEMENT" = free ]; then part_free || return 1; else part_wipe || return 1; fi
+    partprobe "$DISK" 2>/dev/null; udevadm settle 2>/dev/null
+    for k in "$P_BOOT" "$P_ESP" "$P_DADOS" "$(pn amd64)" "$(pn i686)" "$(pn retro)"; do
+        [ -n "$k" ] || continue
+        local i; for i in $(seq 1 30); do [ -b "$(part "$k")" ] && break; sleep 0.5; partprobe "$DISK" 2>/dev/null; done
+        [ -b "$(part "$k")" ] || { warn "a partição $k não apareceu"; return 1; }
+    done
+    PTUUID="$(blkid -p -o value -s PTUUID "$DISK" 2>/dev/null)"
+    save_layout
+}
+
+# ---------------------------------------------------------------- etapa: formatar
+mkext4() {   # mkext4 <rótulo> <dispositivo> <compat 0|1>
+    local label="$1" dev="$2" compat="$3"
+    if [ "$compat" = 1 ]; then
+        mke2fs -q -F -t ext4 -O "$COMPAT_FEATURES" -L "$label" "$dev" 2>/dev/null \
+            || mke2fs -q -F -t ext4 -O "^metadata_csum,^64bit" -L "$label" "$dev" 2>/dev/null \
+            || mke2fs -q -F -t ext4 -O "^metadata_csum" -L "$label" "$dev" 2>/dev/null \
+            || mke2fs -q -F -t ext4 -L "$label" "$dev"
+    else
+        mke2fs -q -F -t ext4 -L "$label" "$dev"
+    fi
+}
+fmt_once() {   # fmt_once <rótulo> <dispositivo> <vfat|ext4|ext4c>
+    local label="$1" dev="$2" kind="$3"
+    j_has "fmt:$label" && return 0
+    case "$kind" in
+        vfat)  mkfs.vfat -F 32 -n "$label" "$dev" >/dev/null || return 1 ;;
+        ext4)  mkext4 "$label" "$dev" 0 || return 1 ;;
+        ext4c) mkext4 "$label" "$dev" 1 || return 1 ;;
+    esac
+    j_mark "fmt:$label"
+}
+stage_format() {
+    free_disk_mounts
+    # a partição dados vem primeiro: a partir dela o registro passa a viver no disco
+    if [ "$JDIR" = "$TMPJ" ]; then
+        mkext4 dados "$(part "$P_DADOS")" 1 || return 1
+        mkdir -p "$WORK/dados"
+        mount "$(part "$P_DADOS")" "$WORK/dados" || return 1
+        cp "$CONF" "$TMPJ/config" && chmod 600 "$TMPJ/config"
+        j_attach || return 1
+    fi
+    case "$MODE" in
+        amd64)
+            if [ "${ESP_EXISTING:-0}" != 1 ]; then command -v mkfs.vfat >/dev/null || { warn "falta o mkfs.vfat"; return 1; }
+                fmt_once MEMYESP "$(part "$P_ESP")" vfat || return 1; fi
+            fmt_once root-amd64 "$(part "$PN_amd64")" ext4 || return 1 ;;
+        all)
+            fmt_once root-amd64 "$(part "$PN_amd64")" ext4  || return 1
+            fmt_once root-i686  "$(part "$PN_i686")"  ext4c || return 1
+            fmt_once root-retro "$(part "$PN_retro")" ext4c || return 1 ;;
+        i686|retro)
+            fmt_once "root-$MODE" "$(part "$(pn "$MODE")")" ext4c || return 1 ;;
+    esac
+}
+
+# ---------------------------------------------------------------- etapa: boot (extlinux; o amd64 sozinho usa GRUB na etapa do perfil)
+stage_boot() {
+    [ "$MODE" = amd64 ] && return 0
+    local bm="$WORK/dst-boot" cfg
+    [ -f "$PAYLOAD/boot.img.gz" ] && [ -f "$PAYLOAD/mbr.bin" ] || { warn "faltam boot.img.gz/mbr.bin na mídia"; return 1; }
+    gzip -dc "$PAYLOAD/boot.img.gz" | dd of="$(part "$P_BOOT")" bs=4M conv=fsync 2>/dev/null || return 1
+    dd if="$PAYLOAD/mbr.bin" of="$DISK" bs=440 count=1 conv=notrunc 2>/dev/null || return 1
+    mkdir -p "$bm"
+    mount "$(part "$P_BOOT")" "$bm" || return 1
+    cfg="$bm/extlinux/extlinux.conf"
+    [ -f "$cfg" ] || { warn "a imagem de boot não tem extlinux/extlinux.conf"; umount "$bm"; return 1; }
+    case "$MODE" in
+        i686)
+            sed -i -e 's|/amd64/vmlinuz|/i686/vmlinuz-pae|' -e 's|/amd64/initrd.img|/i686/initrd-pae.img|' \
+                   -e 's|/retro/vmlinuz|/i686/vmlinuz-nopae|' -e 's|/retro/initrd.img|/i686/initrd-nopae.img|' \
+                   -e 's|root-amd64|root-i686|' -e 's|root-retro|root-i686|' "$cfg" ;;
+        retro)
+            sed -i -e 's|/amd64/vmlinuz|/retro/vmlinuz|' -e 's|/amd64/initrd.img|/retro/initrd.img|' \
+                   -e 's|/i686/vmlinuz-[a-z]*|/retro/vmlinuz|' -e 's|/i686/initrd-[a-z]*\.img|/retro/initrd.img|' \
+                   -e 's|root-amd64|root-retro|' -e 's|root-i686|root-retro|' "$cfg" ;;
+    esac
+    if [ "$PLACEMENT" = free ]; then   # menu visível e entrada para o outro sistema
+        sed -i -e '/^MENU HIDDEN/d' -e '/^MENU AUTOBOOT/d' -e 's/^TIMEOUT 30/TIMEOUT 50/' "$cfg"
+        printf '\nLABEL outro\n    MENU LABEL ^Outro sistema (particao %s)\n    COM32 chain.c32\n    APPEND hd0 %s\n' "$CHAIN_PART" "$CHAIN_PART" >> "$cfg"
+        [ -f "$bm/extlinux/chain.c32" ] || warn "a imagem de boot não tem chain.c32: a entrada do outro sistema não vai funcionar (refaça a ISO com o build-iso.sh novo)"
+    fi
+    sync
+    umount "$bm" || warn "não consegui desmontar a partição de boot"
+    e2fsck -fn "$(part "$P_BOOT")" >/dev/null 2>&1 || warn "e2fsck reportou algo na partição de boot"
+}
+
+# ---------------------------------------------------------------- GRUB (amd64 sozinho)
+setup_grub() {   # setup_grub <raiz montada do perfil amd64>
+    local d="$1" m do_bios=1 do_efi=1 sb=0 espdev uuid
+    local env_=(/usr/bin/env -i HOME=/root LC_ALL=C PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin)
+    [ -x "$d/usr/sbin/grub-install" ] || die "o perfil amd64 não tem o grub: refaça o perfil com o amd64.pkgs novo"
+    if [ "$PLACEMENT" = free ]; then
+        if [ "$TABLE" = gpt ]; then do_bios=0; else do_efi=0; fi
+    fi
+    [ "$do_bios" = 0 ] || [ -d "$d/usr/lib/grub/i386-pc" ] || die "falta grub-pc-bin no perfil amd64"
+    [ "$do_efi" = 0 ]  || [ -d "$d/usr/lib/grub/x86_64-efi" ] || die "falta grub-efi-amd64-bin no perfil amd64"
+    mkdir -p "$d/boot/efi" "$d/boot/grub"
+    sed -i '/^LABEL=memy-boot/d' "$d/etc/fstab"
+    if [ "$do_efi" = 1 ]; then
+        espdev="$(part "$P_ESP")"
+        mount "$espdev" "$d/boot/efi" || die "não consegui montar a partição EFI"
+        if [ "${ESP_EXISTING:-0}" = 1 ]; then
+            uuid="$(blkid -o value -s UUID "$espdev")"
+            printf 'UUID=%s  /boot/efi  vfat  umask=0077,nofail  0  2\n' "$uuid" >> "$d/etc/fstab"
+        else
+            printf 'LABEL=MEMYESP  /boot/efi  vfat  umask=0077,nofail  0  2\n' >> "$d/etc/fstab"
+        fi
+    fi
+    mount --bind /dev "$d/dev"; mount -t proc proc "$d/proc"; mount -t sysfs sys "$d/sys"
+    [ -d /sys/firmware/efi/efivars ] && mount --bind /sys/firmware/efi/efivars "$d/sys/firmware/efi/efivars" 2>/dev/null
+    rm -f "$d/etc/kernel/postinst.d/zz-memy-boot"
+    sed -i 's|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3"|' "$d/etc/default/grub"
+    sed -i '/^GRUB_DISABLE_OS_PROBER/d' "$d/etc/default/grub"
+    if [ "$PLACEMENT" = free ]; then echo 'GRUB_DISABLE_OS_PROBER=false' >> "$d/etc/default/grub"
+    else echo 'GRUB_DISABLE_OS_PROBER=true' >> "$d/etc/default/grub"; fi
+    if [ "$do_bios" = 1 ]; then
+        say "GRUB para BIOS legacy"
+        chroot "$d" "${env_[@]}" grub-install --target=i386-pc --recheck --boot-directory=/boot "$DISK" \
+            || die "grub-install (BIOS) falhou (em discos com a 1ª partição no setor 63, o GRUB não cabe antes dela)"
+    fi
+    if [ "$do_efi" = 1 ]; then
+        say "GRUB para UEFI"
+        if [ -f "$d/usr/lib/shim/shimx64.efi.signed" ] && [ -d "$d/usr/lib/grub/x86_64-efi-signed" ]; then sb=1; fi
+        if [ "$PLACEMENT" = free ]; then
+            # junto de outro sistema: caminho próprio (EFI/memy) e entrada na NVRAM; não mexe em EFI/BOOT
+            if [ "$sb" = 1 ]; then
+                chroot "$d" "${env_[@]}" grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot \
+                    --bootloader-id=memy --recheck --uefi-secure-boot || { warn "falhou com Secure Boot; tentando sem assinatura"; sb=0; }
+            fi
+            if [ "$sb" = 0 ]; then
+                chroot "$d" "${env_[@]}" grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot \
+                    --bootloader-id=memy --recheck --no-uefi-secure-boot || die "grub-install (UEFI) falhou"
+            fi
+            chroot "$d" "${env_[@]}" efibootmgr 2>/dev/null | grep -qi memy || warn "não achei a entrada 'memy' na NVRAM (sem efibootmgr no perfil?): escolha o GRUB no menu de boot do firmware"
+        else
+            if [ "$sb" = 1 ]; then
+                chroot "$d" "${env_[@]}" grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot \
+                    --removable --no-nvram --recheck --uefi-secure-boot || { warn "falhou com Secure Boot; tentando sem assinatura"; sb=0; }
+            fi
+            if [ "$sb" = 0 ]; then
+                chroot "$d" "${env_[@]}" grub-install --target=x86_64-efi --efi-directory=/boot/efi --boot-directory=/boot \
+                    --removable --no-nvram --recheck --no-uefi-secure-boot || die "grub-install (UEFI) falhou"
+                warn "GRUB sem assinatura: em UEFI o Secure Boot precisa estar desligado"
+            fi
+            [ -f "$d/boot/efi/EFI/BOOT/BOOTX64.EFI" ] || warn "não achei EFI/BOOT/BOOTX64.EFI na partição EFI"
+        fi
+    fi
+    SB_USED="$sb"
+    say "Menu do GRUB"
+    chroot "$d" "${env_[@]}" update-grub || die "update-grub falhou"
+    [ -s "$d/boot/grub/grub.cfg" ] || die "grub.cfg vazio"
+    grep -q 'vmlinuz' "$d/boot/grub/grub.cfg" || warn "o grub.cfg não lista nenhum kernel"
+    for m in sys/firmware/efi/efivars sys proc dev; do umount "$d/$m" 2>/dev/null || umount -l "$d/$m" 2>/dev/null; done
+    [ "$do_efi" = 0 ] || umount "$d/boot/efi" || warn "não consegui desmontar a partição EFI"
+}
+
+# ---------------------------------------------------------------- etapa: perfis
+rename_user() {   # rename_user <raiz do perfil> <nome atual> <nome novo>: só edita arquivos, não executa nada do perfil
+    local d="$1" old="$2" new="$3" f
+    [ "$old" = "$new" ] && return 0
+    grep -q "^$new:" "$d/etc/passwd" && { warn "o usuário $new já existe no perfil"; return 1; }
+    grep -q "^$new:" "$d/etc/group"  && { warn "o grupo $new já existe no perfil"; return 1; }
+    [ -d "$d/home/$old" ] || { warn "não achei /home/$old no perfil"; return 1; }
+    [ -e "$d/home/$new" ] && { warn "/home/$new já existe"; return 1; }
+    sed -i "s|^$old:\([^:]*\):\([^:]*\):\([^:]*\):\([^:]*\):/home/$old:|$new:\1:\2:\3:\4:/home/$new:|" "$d/etc/passwd"
+    sed -i "s|^$old:|$new:|" "$d/etc/shadow"
+    for f in group gshadow; do
+        sed -i -e "s|^$old:|$new:|" -e "s#\([:,]\)$old\(,\|\$\)#\1$new\2#g" "$d/etc/$f"
+    done
+    mv "$d/home/$old" "$d/home/$new" || return 1
+    sed -i "s|/home/$old/|/home/$new/|g" "$d/etc/fstab"
+    if [ -f "$d/var/lib/AccountsService/users/$old" ]; then mv "$d/var/lib/AccountsService/users/$old" "$d/var/lib/AccountsService/users/$new"; fi
+    find "$d/home/$new" -type f -size -512k \( -path '*/.config/*' -o -path '*/.local/share/applications/*' -o -name '.profile' -o -name '.bashrc' \) \
+        -exec grep -Il "/home/$old" {} + 2>/dev/null | while IFS= read -r f; do sed -i "s|/home/$old|/home/$new|g" "$f"; done
+    mkdir -p "$d/etc/memy"
+    printf '%s\n' "$new" > "$d/etc/memy/user"
+}
+
+stage_profile() {
+    local p="$1" sq d="$WORK/dst-$1"
+    sq="$(squash_of "$p")"
+    free_disk_mounts
+    d="$WORK/dst-$1" s="$WORK/src-$1" dev rc compat=1
+    [ "$p" = amd64 ] && compat=0
+    dev="$(part "$(pn "$p")")"
+    if [ ! -f "$sq" ]; then warn "a ISO não traz o perfil $p; a partição fica vazia"; return 0; fi
+    if j_has "start:profile:$p"; then
+        say "retomando $p: verificando o sistema de arquivos"
+        e2fsck -fp "$dev" >/dev/null 2>&1; rc=$?
+        if [ "$rc" -ge 4 ]; then
+            warn "o fsck de $p não resolveu; refazendo só essa partição"
+            mkext4 "root-$p" "$dev" "$compat" || return 1
+        fi
+    else
+        j_mark "start:profile:$p"
+    fi
+    mkdir -p "$s" "$d"
+    mount -t squashfs -o ro,loop "$sq" "$s" || { warn "não consegui montar $sq"; return 1; }
+    mount "$dev" "$d" || { warn "não consegui montar a partição de $p"; return 1; }
+    rsync -aHAX --numeric-ids --info=progress2 "$s/" "$d/" || { warn "falha ao copiar o perfil $p"; return 1; }
+    # nome de usuário (o perfil traz "user"; o nome atual fica em /etc/memy/user)
+    rename_user "$d" "$(cat "$d/etc/memy/user" 2>/dev/null || echo user)" "$NEWUSER" || return 1
+    # senha e nome do computador, sem executar binários do perfil
+    if [ -f "$d/etc/shadow" ]; then
+        awk -F: -v u="$NEWUSER" -v h="$HASH" -v l="$LASTCHG" 'BEGIN{OFS=":"} $1==u{$2=h; $3=l} {print}' \
+            "$d/etc/shadow" > "$d/etc/shadow.new" && mv -f "$d/etc/shadow.new" "$d/etc/shadow" && chmod 640 "$d/etc/shadow"
+        chown 0:"$(awk -F: '$1=="shadow"{print $3}' "$d/etc/group")" "$d/etc/shadow" 2>/dev/null || true
+    else
+        warn "perfil $p sem /etc/shadow"
+    fi
+    printf '%s\n' "$HOSTN" > "$d/etc/hostname"
+    printf '127.0.0.1\tlocalhost\n127.0.1.1\t%s\n' "$HOSTN" > "$d/etc/hosts"
+    : > "$d/etc/machine-id"
+    mkdir -p "$d/etc/memy"
+    if [ "$AUTOLOGIN" = 1 ]; then : > "$d/etc/memy/autologin"; else rm -f "$d/etc/memy/autologin"; fi
+    rm -f "$d"/etc/ssh/ssh_host_* 2>/dev/null || true
+    if [ -n "$XKBLAYOUT" ]; then   # teclado (vale para o X e para o console)
+        [ -f "$d/etc/default/keyboard" ] || printf 'XKBMODEL="pc105"\nXKBLAYOUT=""\nXKBVARIANT=""\nXKBOPTIONS=""\nBACKSPACE="guess"\n' > "$d/etc/default/keyboard"
+        sed -i -e "s|^XKBLAYOUT=.*|XKBLAYOUT=\"$XKBLAYOUT\"|" -e "s|^XKBVARIANT=.*|XKBVARIANT=\"$XKBVARIANT\"|" "$d/etc/default/keyboard"
+    fi
+    if [ -n "$TIMEZONE" ] && [ -f "$d/usr/share/zoneinfo/$TIMEZONE" ]; then
+        printf '%s\n' "$TIMEZONE" > "$d/etc/timezone"
+        ln -sf "/usr/share/zoneinfo/$TIMEZONE" "$d/etc/localtime"
+    fi
+    if [ "$p" = amd64 ]; then
+        if [ "$MODE" = amd64 ]; then
+            setup_grub "$d"
+        else
+            rm -f "$d"/etc/kernel/postinst.d/zz-update-grub "$d"/etc/kernel/postrm.d/zz-update-grub
+        fi
+    fi
+    sync
+    umount -R "$s" "$d" || { warn "não consegui desmontar o perfil $p"; return 1; }
+}
+
+# ---------------------------------------------------------------- etapas finais
+stage_dados() {
+    local d
+    for d in Documentos Imagens Musica Videos Downloads; do mkdir -p "$WORK/dados/$d"; done
+    chown "$MEMY_UID:$MEMY_UID" "$WORK/dados"/Documentos "$WORK/dados"/Imagens "$WORK/dados"/Musica \
+        "$WORK/dados"/Videos "$WORK/dados"/Downloads
+    mkdir -p "$WORK/dados/.memy/iso-skel"
+    rsync -a --exclude 'boot.cat' --exclude '/memy/*.squashfs' --exclude '/memy/boot.img.gz' --exclude '/memy/live/' --exclude '/memy/live32/' \
+        "$MEDIUM/" "$WORK/dados/.memy/iso-skel/" || warn "não copiei o esqueleto da ISO (o memy-snapshot não vai funcionar)"
+    printf '%s\n' "$MODE$([ "$MODE" = amd64 ] && echo "-$TABLE")$([ "$PLACEMENT" = free ] && echo "-ao-lado")" > "$WORK/dados/.memy/install-mode"
+}
+stage_finish() {
+    : > "$JDIR/complete"
+    rm -f "$JDIR/config"      # o hash da senha não precisa mais ficar guardado
+    sync
+}
+
+# ---------------------------------------------------------------- comandos
+run_all() {
+    local p
+    mkdir -p "$WORK"
+    run_stage partition stage_partition
+    run_stage format stage_format
+    run_stage boot stage_boot
+    for p in $PROF_LIST; do run_stage "profile:$p" stage_profile "$p"; done
+    run_stage dados stage_dados
+    run_stage finish stage_finish
+    say "Instalação concluída."
+    echo "@@FIM ${SB_USED:-0}"
+    umount -R "$WORK/dados" 2>/dev/null
+}
+
+cmd_run() {
+    CONF="$1"
+    [ -f "$CONF" ] || die "configuração não encontrada: $CONF"
+    load_conf "$CONF"
+    for c in parted mke2fs rsync lsblk blkid gzip dd wipefs; do command -v "$c" >/dev/null || die "falta o comando: $c"; done
+    grep -q "^$DISK" /proc/mounts && die "$DISK tem partições montadas"
+    rm -rf "$TMPJ"; mkdir -p "$TMPJ"
+    JDIR="$TMPJ"
+    run_all
+}
+
+cmd_resume() {
+    local dev rc
+    DISK="$1"; [ -b "$DISK" ] || die "$DISK não é um dispositivo de bloco"
+    dev="$(lsblk -nrpo NAME,LABEL,TYPE "$DISK" 2>/dev/null | awk '$3=="part" && $2=="dados"{print $1; exit}')"
+    [ -n "$dev" ] || die "não achei a partição dados em $DISK"
+    e2fsck -fp "$dev" >/dev/null 2>&1; rc=$?
+    [ "$rc" -lt 4 ] || die "o fsck da partição dados falhou: a instalação precisa recomeçar do zero"
+    mkdir -p "$WORK/dados"
+    mount "$dev" "$WORK/dados" || die "não consegui montar a partição dados"
+    JDIR="$WORK/dados/$JNAME"
+    [ -f "$JDIR/complete" ] && die "essa instalação já foi concluída"
+    [ -f "$JDIR/config" ] && [ -f "$JDIR/layout.env" ] || die "o registro da instalação está incompleto: recomece do zero"
+    CONF="$JDIR/config"
+    load_conf "$CONF" "$DISK"
+    # shellcheck disable=SC1090
+    . "$JDIR/layout.env"
+    if [ -n "${PTUUID:-}" ] && [ "$(blkid -p -o value -s PTUUID "$DISK" 2>/dev/null)" != "$PTUUID" ]; then
+        die "a tabela de partições de $DISK não é a da instalação interrompida"
+    fi
+    run_all
+}
+
+cmd_scan() {
+    local dev disk mnt="$TMPJ/scan"
+    mkdir -p "$mnt"
+    for dev in $(lsblk -nrpo NAME,LABEL,TYPE 2>/dev/null | awk '$3=="part" && $2=="dados"{print $1}'); do
+        mount -o ro,noload "$dev" "$mnt" 2>/dev/null || continue
+        if [ -f "$mnt/$JNAME/state" ] && [ ! -f "$mnt/$JNAME/complete" ]; then
+            disk="/dev/$(basename "$(readlink -f "/sys/class/block/$(basename "$dev")/..")")"
+            printf '%s\t%s\t%s\n' "$disk" "$(sed -n "s/^MODE=//p" "$mnt/$JNAME/config" 2>/dev/null | head -1)" "$(tail -1 "$mnt/$JNAME/state")"
+        fi
+        umount "$mnt"
+    done
+}
+
+case "${1:-}" in
+    run)     [ $# -ge 2 ] || die "uso: memy-engine run <conf>";   cmd_run "$2" ;;
+    resume)  [ $# -ge 2 ] || die "uso: memy-engine resume <disco>"; cmd_resume "$2" ;;
+    plan)    [ $# -ge 2 ] || die "uso: memy-engine plan <conf>";  cmd_plan "$2" ;;
+    scan)    cmd_scan ;;
+    need)    [ $# -ge 4 ] || die "uso: memy-engine need <modo> <tabela> <wipe|free>"; need_mib "$2" "$3" "$4" ;;
+    regions) [ $# -ge 2 ] || die "uso: memy-engine regions <disco>"; DISK="$2"; free_regions ;;
+    *)       echo "uso: memy-engine run|resume|plan|scan|need|regions" >&2; exit 2 ;;
+esac

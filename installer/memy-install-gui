@@ -1,0 +1,778 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
+"""memy-install-gui — instalador gráfico do Memy Linux (GTK 3).
+
+Faz as perguntas em telas, grava a configuração e chama o memy-engine (via sudo; o live dá sudo sem
+senha ao usuário). Toda a instalação em si (partição, formatação, boot, cópia, retomada) é do motor.
+"""
+import os
+import re
+import shlex
+import subprocess
+import tempfile
+import threading
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk, Pango  # noqa: E402
+
+ENGINE = os.environ.get("MEMY_ENGINE", "/usr/local/sbin/memy-engine")
+MEDIUM = os.environ.get("MEMY_MEDIUM", "/run/live/medium")
+PAYLOAD = os.path.join(MEDIUM, "memy")
+GIB_MIB = 1024
+HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
+USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+
+STAGE_NAMES = {
+    "partition": "Particionando o disco",
+    "format": "Formatando as partições",
+    "boot": "Instalando o gerenciador de boot",
+    "dados": "Preparando a pasta de dados",
+    "finish": "Finalizando",
+}
+
+
+# ------------------------------------------------------------------ utilidades
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def engine(*args):
+    return run(["sudo", ENGINE, *args])
+
+
+def human(n):
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or unit == "TiB":
+            return "%.1f %s" % (n, unit) if unit != "B" else "%d B" % n
+        n /= 1024.0
+
+
+def have_profile(name):
+    if name == "amd64" and os.path.isfile(os.path.join(PAYLOAD, "live", "filesystem.squashfs")):
+        return True
+    return os.path.isfile(os.path.join(PAYLOAD, name + ".squashfs"))
+
+
+def live_disk():
+    src = run(["findmnt", "-no", "SOURCE", MEDIUM]).stdout.strip()
+    if not src.startswith("/dev/"):
+        return ""
+    parent = run(["lsblk", "-no", "PKNAME", src]).stdout.strip().splitlines()
+    return "/dev/" + parent[0].strip() if parent and parent[0].strip() else src
+
+
+def list_disks():
+    live = live_disk()
+    out = run(["lsblk", "-dnpbP", "-o", "NAME,SIZE,TYPE,RO,MODEL,TRAN,RM"]).stdout
+    disks = []
+    for line in out.splitlines():
+        d = dict(re.findall(r'(\w+)="([^"]*)"', line))
+        if d.get("TYPE") != "disk" or d.get("RO") != "0" or d.get("NAME") == live:
+            continue
+        disks.append({
+            "name": d["NAME"], "size": int(d.get("SIZE") or 0),
+            "model": (d.get("MODEL") or "").strip() or "?",
+            "tran": d.get("TRAN", ""), "rm": d.get("RM") == "1",
+        })
+    return disks
+
+
+def list_partitions(disk):
+    out = run(["lsblk", "-nrpo", "NAME,SIZE,FSTYPE,LABEL,TYPE", disk]).stdout
+    parts = []
+    for line in out.splitlines():
+        f = line.split(" ")
+        if len(f) >= 5 and f[-1] == "part":
+            m = re.search(r"(\d+)$", f[0])
+            if m:
+                parts.append((int(m.group(1)), f[0], f[1], f[2], f[3]))
+    return parts
+
+
+def read_xkb():
+    layouts, variants = [], {}
+    path = "/usr/share/X11/xkb/rules/base.lst"
+    try:
+        section = None
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.rstrip("\n")
+                if line.startswith("! "):
+                    section = line[2:].strip()
+                    continue
+                if not line.strip():
+                    continue
+                if section == "layout":
+                    code, _, desc = line.strip().partition(" ")
+                    layouts.append((code, desc.strip()))
+                elif section == "variant":
+                    m = re.match(r"\s*(\S+)\s+(\S+):\s*(.*)", line)
+                    if m:
+                        variants.setdefault(m.group(2), []).append((m.group(1), m.group(3)))
+    except OSError:
+        pass
+    if not layouts:
+        layouts = [("br", "Portuguese (Brazil)"), ("us", "English (US)")]
+    return layouts, variants
+
+
+def read_timezones():
+    out = run(["timedatectl", "list-timezones"]).stdout.split()
+    if out:
+        return out
+    zones = []
+    base = "/usr/share/zoneinfo"
+    for root, _dirs, files in os.walk(base):
+        rel = os.path.relpath(root, base)
+        if rel.split(os.sep)[0] in ("posix", "right", "Etc", "SystemV", "."):
+            continue
+        for f in files:
+            zones.append(os.path.join(rel, f))
+    return sorted(zones) or ["America/Sao_Paulo", "UTC"]
+
+
+def make_hash(password):
+    for cmd in (["openssl", "passwd", "-6", "-stdin"], ["mkpasswd", "-m", "sha-512", "-s"]):
+        try:
+            r = subprocess.run(cmd, input=password, capture_output=True, text=True)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except OSError:
+            pass
+    try:
+        import crypt  # removido no Python 3.13
+        return crypt.crypt(password, crypt.mksalt(crypt.METHOD_SHA512))
+    except Exception:
+        return ""
+
+
+# ------------------------------------------------------------------ janela
+class Installer(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Instalar o Memy Linux")
+        self.set_default_size(780, 560)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.s = {"mode": "", "placement": "wipe", "table": "gpt", "disk": "", "free_start": "",
+                  "chain": "", "layout": "br", "variant": "", "tz": "America/Sao_Paulo",
+                  "host": "memy", "user": "user", "password": "", "autologin": False}
+        self.needed_mib = 0
+        self.running = False
+        self.resume_disk = ""
+        self.resume_mode = ""
+        self.conf_path = ""
+        self.stage_list = []
+        self.stage_idx = 0
+        self.pct = 0
+        self.last_error = ""
+        self.sb_used = "0"
+        self.connect("delete-event", self.on_delete)
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        outer.set_border_width(14)
+        self.add(outer)
+        self.title = Gtk.Label(xalign=0)
+        self.title.set_markup("<big><b>Memy Linux</b></big>")
+        outer.pack_start(self.title, False, False, 0)
+        self.stack = Gtk.Stack()
+        outer.pack_start(self.stack, True, True, 0)
+        bar = Gtk.Box(spacing=8)
+        outer.pack_start(bar, False, False, 0)
+        self.back = Gtk.Button(label="Voltar")
+        self.next = Gtk.Button(label="Avançar")
+        self.back.connect("clicked", lambda *_: self.go(self.cur - 1))
+        self.next.connect("clicked", lambda *_: self.on_next())
+        bar.pack_end(self.next, False, False, 0)
+        bar.pack_end(self.back, False, False, 0)
+
+        self.pages = [
+            ("Bem-vindo", self.page_welcome(), None),
+            ("O que instalar", self.page_what(), self.enter_what),
+            ("Onde instalar", self.page_disk(), self.enter_disk),
+            ("Teclado e fuso horário", self.page_keyboard(), self.enter_keyboard),
+            ("Seu computador", self.page_account(), None),
+            ("Resumo", self.page_summary(), self.enter_summary),
+            ("Instalando", self.page_progress(), None),
+            ("Pronto", self.page_done(), None),
+        ]
+        for i, (_t, w, _cb) in enumerate(self.pages):
+            self.stack.add_named(w, "p%d" % i)
+        self.cur = 0
+        self.go(0)
+        # o desktop do live monta sozinho as partições novas e atrapalha o instalador
+        threading.Thread(target=lambda: run(["sudo", "systemctl", "mask", "--runtime", "--now", "udisks2.service"]),
+                         daemon=True).start()
+
+    # -------------------------------------------------------------- navegação
+    P_WELCOME, P_WHAT, P_DISK, P_KB, P_ACC, P_SUM, P_PROG, P_DONE = range(8)
+
+    def go(self, i):
+        i = max(0, min(i, len(self.pages) - 1))
+        self.cur = i
+        title, _w, enter = self.pages[i]
+        self.title.set_markup("<big><b>%s</b></big>" % GLib.markup_escape_text(title))
+        self.stack.set_visible_child_name("p%d" % i)
+        self.back.set_sensitive(0 < i < self.P_PROG)
+        self.next.set_sensitive(i < self.P_PROG)
+        self.next.set_label("Instalar" if i == self.P_SUM else ("Fechar" if i == self.P_DONE else "Avançar"))
+        self.back.set_visible(i < self.P_PROG)
+        self.next.set_visible(i != self.P_PROG)
+        if enter:
+            enter()
+
+    def on_delete(self, *_):
+        if self.running:
+            self.msg("A instalação está em andamento. Espere terminar (se cair, abra o instalador de novo: ele continua de onde parou).")
+            return True
+        return False
+
+    def msg(self, text, kind=Gtk.MessageType.INFO):
+        d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=kind,
+                              buttons=Gtk.ButtonsType.OK, text=text)
+        d.run()
+        d.destroy()
+
+    def on_next(self):
+        i = self.cur
+        if i == self.P_WELCOME:
+            self.go(self.P_WHAT)
+        elif i == self.P_WHAT:
+            self.go(self.P_DISK)
+        elif i == self.P_DISK:
+            if not self.s["disk"]:
+                return self.msg("Escolha um disco.")
+            if not self.disk_ok:
+                return self.msg("Esse disco não comporta a opção escolhida.")
+            self.go(self.P_KB)
+        elif i == self.P_KB:
+            self.collect_keyboard()
+            self.go(self.P_ACC)
+        elif i == self.P_ACC:
+            if not USER_RE.match(self.user_entry.get_text() or "user"):
+                return self.msg("O nome de usuário só pode ter letras minúsculas, números, _ e - (até 32 caracteres, começando por letra).")
+            if not HOST_RE.match(self.host.get_text() or "memy"):
+                return self.msg("O nome do computador só pode ter letras, números e hífen (até 63 caracteres).")
+            p1, p2 = self.pw1.get_text(), self.pw2.get_text()
+            if not p1:
+                return self.msg("A senha não pode ficar vazia.")
+            if p1 != p2:
+                return self.msg("As senhas não conferem.")
+            self.s["host"] = self.host.get_text() or "memy"
+            self.s["user"] = self.user_entry.get_text() or "user"
+            self.s["password"] = p1
+            self.s["autologin"] = self.autologin.get_active()
+            self.go(self.P_SUM)
+        elif i == self.P_SUM:
+            self.start_install()
+        elif i == self.P_DONE:
+            Gtk.main_quit()
+
+    # -------------------------------------------------------------- páginas
+    def page_welcome(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        lab = Gtk.Label(xalign=0, yalign=0)
+        lab.set_line_wrap(True)
+        lab.set_text("Este assistente instala o Memy Linux num disco que você poderá levar de um computador "
+                     "para outro. Você escolhe o que instalar, o disco e as configurações; o resto é automático.\n\n"
+                     "Nada é gravado no disco até você confirmar na tela de resumo.")
+        box.pack_start(lab, False, False, 0)
+        self.resume_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.resume_label = Gtk.Label(xalign=0)
+        self.resume_label.set_line_wrap(True)
+        btn = Gtk.Button(label="Continuar a instalação interrompida")
+        btn.connect("clicked", lambda *_: self.do_resume())
+        self.resume_box.pack_start(self.resume_label, False, False, 0)
+        self.resume_box.pack_start(btn, False, False, 0)
+        box.pack_start(self.resume_box, False, False, 10)
+        threading.Thread(target=self.scan_incomplete, daemon=True).start()
+        return box
+
+    def scan_incomplete(self):
+        out = engine("scan").stdout.strip().splitlines()
+        if out:
+            disk, mode, last = (out[0].split("\t") + ["", "", ""])[:3]
+            GLib.idle_add(self.show_resume, disk, mode, last)
+        else:
+            GLib.idle_add(self.resume_box.hide)
+
+    def show_resume(self, disk, mode, last):
+        self.resume_disk = disk
+        self.resume_mode = mode
+        self.resume_label.set_markup("<b>Achei uma instalação interrompida</b> em %s (modo %s, último registro: %s)."
+                                     % tuple(GLib.markup_escape_text(x or "?") for x in (disk, mode, last)))
+        self.resume_box.show_all()
+
+    def page_what(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.pack_start(Gtk.Label(label="O que instalar?", xalign=0), False, False, 0)
+        self.mode_btns = {}
+        group = None
+        options = [("all", "Os três perfis (amd64, i686 e retro): o disco serve em qualquer PC (boot por BIOS/CSM)"),
+                   ("amd64", "Só amd64 (64 bits): boot por BIOS legacy e por UEFI"),
+                   ("i686", "Só i686 (32 bits): boot por BIOS/CSM"),
+                   ("retro", "Só retro (Pentium, K6): boot por BIOS/CSM")]
+        for key, text in options:
+            if key == "all":
+                ok = have_profile("amd64") and have_profile("i686") and have_profile("retro")
+            else:
+                ok = have_profile(key)
+            if not ok:
+                continue
+            b = Gtk.RadioButton.new_with_label_from_widget(group, text)
+            group = group or b
+            b.connect("toggled", self.on_mode_toggled, key)
+            self.mode_btns[key] = b
+            box.pack_start(b, False, False, 0)
+        if self.mode_btns:
+            first = next(iter(self.mode_btns))
+            self.s["mode"] = first
+        box.pack_start(Gtk.Separator(), False, False, 8)
+        self.place_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.place_box.pack_start(Gtk.Label(label="Onde instalar?", xalign=0), False, False, 0)
+        self.rb_wipe = Gtk.RadioButton.new_with_label(None, "Num disco inteiro, apagando tudo o que está nele")
+        self.rb_free = Gtk.RadioButton.new_with_label_from_widget(
+            self.rb_wipe, "Ao lado de outro sistema (Windows ou outro Linux): só usa espaço livre, não apaga nada")
+        self.rb_wipe.connect("toggled", self.on_place_toggled)
+        self.place_box.pack_start(self.rb_wipe, False, False, 0)
+        self.place_box.pack_start(self.rb_free, False, False, 0)
+        self.table_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.table_box.pack_start(Gtk.Label(label="Tabela de partições (BIOS e UEFI funcionam nas duas):", xalign=0),
+                                  False, False, 4)
+        self.rb_gpt = Gtk.RadioButton.new_with_label(None, "GPT (recomendado; discos acima de 2 TiB)")
+        self.rb_mbr = Gtk.RadioButton.new_with_label_from_widget(
+            self.rb_gpt, "MBR (BIOS muito antiga; limite de 2 TiB)")
+        self.rb_gpt.connect("toggled", lambda *_: self.s.update(table="gpt" if self.rb_gpt.get_active() else "mbr"))
+        self.table_box.pack_start(self.rb_gpt, False, False, 0)
+        self.table_box.pack_start(self.rb_mbr, False, False, 0)
+        self.place_box.pack_start(self.table_box, False, False, 0)
+        box.pack_start(self.place_box, False, False, 0)
+        return box
+
+    def on_mode_toggled(self, btn, key):
+        if btn.get_active():
+            self.s["mode"] = key
+            self.refresh_what()
+
+    def on_place_toggled(self, *_):
+        self.s["placement"] = "wipe" if self.rb_wipe.get_active() else "free"
+        self.refresh_what()
+
+    def enter_what(self):
+        self.refresh_what()
+
+    def refresh_what(self):
+        mode = self.s["mode"]
+        self.place_box.set_visible(mode != "all")
+        if mode == "all":
+            self.s["placement"] = "wipe"
+            self.rb_wipe.set_active(True)
+        self.table_box.set_visible(mode == "amd64" and self.s["placement"] == "wipe")
+        self.next.set_sensitive(bool(mode))
+
+    def page_disk(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.disk_info = Gtk.Label(xalign=0)
+        self.disk_info.set_line_wrap(True)
+        box.pack_start(self.disk_info, False, False, 0)
+        self.disk_store = Gtk.ListStore(str, str, str, str)
+        tv = Gtk.TreeView(model=self.disk_store)
+        for i, col in enumerate(("Dispositivo", "Tamanho", "Modelo", "Observação")):
+            tv.append_column(Gtk.TreeViewColumn(col, Gtk.CellRendererText(), text=i))
+        tv.get_selection().connect("changed", self.on_disk_selected)
+        sw = Gtk.ScrolledWindow()
+        sw.set_min_content_height(140)
+        sw.add(tv)
+        box.pack_start(sw, True, True, 0)
+        self.free_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.free_box.pack_start(Gtk.Label(label="Espaço livre a usar:", xalign=0), False, False, 0)
+        self.region_combo = Gtk.ComboBoxText()
+        self.free_box.pack_start(self.region_combo, False, False, 0)
+        self.chain_label = Gtk.Label(label="Partição do outro sistema (para o menu de boot):", xalign=0)
+        self.chain_combo = Gtk.ComboBoxText()
+        self.free_box.pack_start(self.chain_label, False, False, 0)
+        self.free_box.pack_start(self.chain_combo, False, False, 0)
+        box.pack_start(self.free_box, False, False, 0)
+        self.disk_ok = False
+        self.region_starts = []
+        return box
+
+    def enter_disk(self):
+        mode, pl, table = self.s["mode"], self.s["placement"], self.s["table"]
+        r = engine("need", mode, table, pl)
+        try:
+            self.needed_mib = int(r.stdout.strip())
+        except ValueError:
+            self.needed_mib = 0
+        if pl == "free":
+            self.disk_info.set_text("Instalar ao lado: escolha o disco onde já existe outro sistema. Nada do que existe "
+                                    "nele será apagado; é preciso haver espaço livre (reduza uma partição antes, se não houver).")
+        else:
+            self.disk_info.set_text("O disco escolhido será APAGADO por inteiro. Espaço necessário: cerca de %d GiB."
+                                    % (self.needed_mib // GIB_MIB + 1))
+        self.disk_store.clear()
+        self.disks = list_disks()
+        for d in self.disks:
+            obs = []
+            if d["rm"]:
+                obs.append("removível")
+            if pl == "wipe" and d["size"] // (1024 * 1024) < self.needed_mib:
+                obs.append("pequeno demais")
+            self.disk_store.append([d["name"], human(d["size"]), d["model"] + (" " + d["tran"] if d["tran"] else ""),
+                                    ", ".join(obs)])
+        self.s["disk"] = ""
+        self.disk_ok = False
+        self.free_box.set_visible(pl == "free")
+        self.chain_label.set_visible(pl == "free" and mode in ("i686", "retro"))
+        self.chain_combo.set_visible(pl == "free" and mode in ("i686", "retro"))
+        if not self.disks:
+            self.disk_info.set_text("Não encontrei nenhum disco.")
+
+    def on_disk_selected(self, sel):
+        model, it = sel.get_selected()
+        if not it:
+            return
+        name = model[it][0]
+        self.s["disk"] = name
+        d = next(x for x in self.disks if x["name"] == name)
+        pl = self.s["placement"]
+        self.disk_ok = True if pl == "free" else d["size"] // (1024 * 1024) >= self.needed_mib
+        if pl == "free":
+            self.region_combo.remove_all()
+            self.region_starts = []
+            for line in engine("regions", name).stdout.splitlines():
+                st, sz = line.split()
+                self.region_starts.append(st)
+                self.region_combo.append_text("início em %s MiB, %s MiB livres" % (st, sz))
+            if self.region_starts:
+                self.region_combo.set_active(0)
+            else:
+                self.disk_ok = False
+                self.disk_info.set_text("Não há espaço livre em %s. Reduza uma partição antes (no Windows: "
+                                        "Gerenciamento de Disco; no Linux: GParted)." % name)
+            self.chain_combo.remove_all()
+            self.chain_combo.append_text("Automático (a partição que já estava ativa)")
+            for num, dev, size, fs, label in list_partitions(name):
+                self.chain_combo.append_text("%d  %s  %s  %s %s" % (num, dev, size, fs, label))
+            self.chain_combo.set_active(0)
+
+    def page_keyboard(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.pack_start(Gtk.Label(label="Layout do teclado:", xalign=0), False, False, 0)
+        self.layouts, self.variants = read_xkb()
+        self.layout_combo = Gtk.ComboBoxText()
+        for code, desc in self.layouts:
+            self.layout_combo.append_text("%s — %s" % (code, desc))
+        self.layout_combo.connect("changed", self.on_layout_changed)
+        box.pack_start(self.layout_combo, False, False, 0)
+        box.pack_start(Gtk.Label(label="Variante:", xalign=0), False, False, 0)
+        self.variant_combo = Gtk.ComboBoxText()
+        self.variant_combo.connect("changed", self.on_variant_changed)
+        box.pack_start(self.variant_combo, False, False, 0)
+        box.pack_start(Gtk.Label(label="Teste o teclado aqui:", xalign=0), False, False, 6)
+        box.pack_start(Gtk.Entry(), False, False, 0)
+        box.pack_start(Gtk.Label(label="Fuso horário:", xalign=0), False, False, 6)
+        self.tz_combo = Gtk.ComboBoxText()
+        self.zones = read_timezones()
+        for z in self.zones:
+            self.tz_combo.append_text(z)
+        box.pack_start(self.tz_combo, False, False, 0)
+        self.kb_ready = False
+        return box
+
+    def enter_keyboard(self):
+        if self.kb_ready:
+            return
+        self.kb_ready = True
+        codes = [c for c, _d in self.layouts]
+        self.layout_combo.set_active(codes.index(self.s["layout"]) if self.s["layout"] in codes else 0)
+        if self.s["tz"] in self.zones:
+            self.tz_combo.set_active(self.zones.index(self.s["tz"]))
+        elif self.zones:
+            self.tz_combo.set_active(0)
+
+    def on_layout_changed(self, *_):
+        i = self.layout_combo.get_active()
+        if i < 0:
+            return
+        code = self.layouts[i][0]
+        self.cur_variants = [("", "padrão")] + self.variants.get(code, [])
+        self.variant_combo.remove_all()
+        for v, desc in self.cur_variants:
+            self.variant_combo.append_text("%s — %s" % (v or "padrão", desc) if v else "padrão")
+        self.variant_combo.set_active(0)
+        self.apply_keyboard()
+
+    def on_variant_changed(self, *_):
+        self.apply_keyboard()
+
+    def apply_keyboard(self):
+        li, vi = self.layout_combo.get_active(), self.variant_combo.get_active()
+        if li < 0 or vi < 0:
+            return
+        layout = self.layouts[li][0]
+        variant = self.cur_variants[vi][0]
+        cmd = ["setxkbmap", layout] + (["-variant", variant] if variant else [])
+        try:
+            run(cmd)   # vale já para esta sessão, para o teste e para a senha
+        except OSError:
+            pass
+
+    def collect_keyboard(self):
+        li, vi = self.layout_combo.get_active(), self.variant_combo.get_active()
+        if li >= 0:
+            self.s["layout"] = self.layouts[li][0]
+            self.s["variant"] = self.cur_variants[vi][0] if vi >= 0 else ""
+        ti = self.tz_combo.get_active()
+        if ti >= 0:
+            self.s["tz"] = self.zones[ti]
+
+    def page_account(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.pack_start(Gtk.Label(label="Nome de usuário (minúsculas, números, _ e -):", xalign=0), False, False, 0)
+        self.user_entry = Gtk.Entry()
+        self.user_entry.set_text("user")
+        box.pack_start(self.user_entry, False, False, 0)
+        box.pack_start(Gtk.Label(label="Nome do computador:", xalign=0), False, False, 6)
+        self.host = Gtk.Entry()
+        self.host.set_text("memy")
+        box.pack_start(self.host, False, False, 0)
+        box.pack_start(Gtk.Label(label="Senha deste usuário (vale também para sudo):", xalign=0), False, False, 6)
+        self.pw1 = Gtk.Entry()
+        self.pw1.set_visibility(False)
+        self.pw2 = Gtk.Entry()
+        self.pw2.set_visibility(False)
+        box.pack_start(self.pw1, False, False, 0)
+        box.pack_start(Gtk.Label(label="Repita a senha:", xalign=0), False, False, 0)
+        box.pack_start(self.pw2, False, False, 0)
+        self.autologin = Gtk.CheckButton(label="Entrar direto na área de trabalho, sem pedir a senha no login gráfico")
+        box.pack_start(self.autologin, False, False, 10)
+        return box
+
+    def page_summary(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.sum_view = Gtk.TextView()
+        self.sum_view.set_editable(False)
+        self.sum_view.set_wrap_mode(Gtk.WrapMode.WORD)
+        sw = Gtk.ScrolledWindow()
+        sw.add(self.sum_view)
+        box.pack_start(sw, True, True, 0)
+        self.confirm = Gtk.CheckButton()
+        self.confirm.connect("toggled", lambda *_: self.next.set_sensitive(self.confirm.get_active()))
+        box.pack_start(self.confirm, False, False, 0)
+        return box
+
+    def enter_summary(self):
+        s = self.s
+        self.confirm.set_active(False)
+        self.next.set_sensitive(False)
+        if s["placement"] == "free":
+            self.confirm.set_label("Entendi o plano e quero instalar ao lado do que já existe")
+        else:
+            self.confirm.set_label("Entendo que TODOS os dados do disco serão apagados")
+        self.sum_view.get_buffer().set_text("Montando o plano...")
+        threading.Thread(target=self.build_plan, daemon=True).start()
+
+    def build_plan(self):
+        try:
+            self.write_conf()
+        except RuntimeError as e:
+            GLib.idle_add(self.sum_view.get_buffer().set_text, str(e))
+            return
+        r = engine("plan", self.conf_path)
+        text = r.stdout
+        if r.returncode != 0:
+            text += "\n" + (r.stderr or "")
+            text += "\n\nO plano não pôde ser montado: volte e ajuste as escolhas."
+        s = self.s
+        text += "\nTeclado: %s%s\nFuso horário: %s\nComputador: %s\nUsuário: %s\nLogin: %s\n" % (
+            s["layout"], (" (" + s["variant"] + ")") if s["variant"] else "", s["tz"], s["host"], s["user"],
+            "automático (sem senha)" if s["autologin"] else "tela de login gráfica")
+        GLib.idle_add(self.sum_view.get_buffer().set_text, text)
+        GLib.idle_add(self.set_plan_ok, r.returncode == 0)
+
+    def set_plan_ok(self, ok):
+        self.confirm.set_sensitive(ok)
+
+    def write_conf(self):
+        s = self.s
+        h = make_hash(s["password"])
+        if not h:
+            raise RuntimeError("Não consegui gerar o hash da senha (preciso do openssl, mkpasswd ou python3 crypt).")
+        chain = ""
+        if s["placement"] == "free" and s["mode"] in ("i686", "retro"):
+            t = self.chain_combo.get_active_text() or ""
+            m = re.match(r"^(\d+)\s", t)
+            chain = m.group(1) if m else ""
+        free_start = ""
+        if s["placement"] == "free":
+            i = self.region_combo.get_active()
+            free_start = self.region_starts[i] if 0 <= i < len(self.region_starts) else ""
+        import time
+        conf = {
+            "MODE": s["mode"], "TABLE": s["table"], "PLACEMENT": s["placement"], "DISK": s["disk"],
+            "HOSTN": s["host"], "HASH": h, "LASTCHG": str(int(time.time() // 86400)),
+            "AUTOLOGIN": "1" if s["autologin"] else "0", "CHAIN_PART": chain, "FREE_START_MIB": free_start,
+            "XKBLAYOUT": s["layout"], "XKBVARIANT": s["variant"], "TIMEZONE": s["tz"], "NEWUSER": s["user"],
+        }
+        if self.conf_path and os.path.exists(self.conf_path):
+            os.remove(self.conf_path)
+        fd, path = tempfile.mkstemp(prefix="memy-install-", suffix=".conf")
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            for k, v in conf.items():
+                fh.write("%s=%s\n" % (k, shlex.quote(v)))
+        self.conf_path = path
+
+    def page_progress(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.stage_label = Gtk.Label(xalign=0)
+        self.bar = Gtk.ProgressBar()
+        self.bar.set_show_text(True)
+        box.pack_start(self.stage_label, False, False, 0)
+        box.pack_start(self.bar, False, False, 0)
+        self.log = Gtk.TextView()
+        self.log.set_editable(False)
+        self.log.modify_font(Pango.FontDescription("monospace 9"))
+        sw = Gtk.ScrolledWindow()
+        sw.add(self.log)
+        exp = Gtk.Expander(label="Detalhes")
+        exp.add(sw)
+        box.pack_start(exp, True, True, 0)
+        return box
+
+    def page_done(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.done_label = Gtk.Label(xalign=0, yalign=0)
+        self.done_label.set_line_wrap(True)
+        box.pack_start(self.done_label, True, True, 0)
+        self.reboot_btn = Gtk.Button(label="Reiniciar agora")
+        self.reboot_btn.connect("clicked", lambda *_: subprocess.Popen(["sudo", "systemctl", "reboot"]))
+        box.pack_start(self.reboot_btn, False, False, 0)
+        return box
+
+    # -------------------------------------------------------------- execução
+    def do_resume(self):
+        if not self.resume_disk:
+            return
+        if self.resume_mode in ("all", "amd64", "i686", "retro"):
+            self.s["mode"] = self.resume_mode
+        self.begin_run(["resume", self.resume_disk], mode_hint=self.resume_mode)
+
+    def start_install(self):
+        self.begin_run(["run", self.conf_path], mode_hint=self.s["mode"])
+
+    def begin_run(self, args, mode_hint):
+        mode = mode_hint or "all"
+        profiles = ["amd64", "i686", "retro"] if mode == "all" else [mode]
+        self.stage_list = ["partition", "format", "boot"] + ["profile:" + p for p in profiles] + ["dados", "finish"]
+        self.stage_idx = 0
+        self.pct = 0
+        self.last_error = ""
+        self.running = True
+        self.log.get_buffer().set_text("")
+        self.go(self.P_PROG)
+        self.update_progress("Começando...")
+        threading.Thread(target=self.engine_thread, args=(args,), daemon=True).start()
+
+    def engine_thread(self, args):
+        try:
+            p = subprocess.Popen(["sudo", ENGINE, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        except OSError as e:
+            GLib.idle_add(self.on_done, 127, str(e))
+            return
+        buf = b""
+        while True:
+            chunk = p.stdout.read1(4096)
+            if not chunk:
+                break
+            buf += chunk
+            parts = re.split(rb"[\r\n]", buf)
+            buf = parts.pop()
+            for part in parts:
+                GLib.idle_add(self.on_line, part.decode("utf-8", "replace"))
+        GLib.idle_add(self.on_done, p.wait(), "")
+
+    def on_line(self, line):
+        line = line.strip()
+        if not line:
+            return False
+        if line.startswith("@@ETAPA "):
+            name = line[8:].strip()
+            if name in self.stage_list:
+                self.stage_idx = self.stage_list.index(name)
+            self.pct = 0
+            if name.startswith("profile:"):
+                text = "Copiando o sistema (%s)" % name.split(":", 1)[1]
+            else:
+                text = STAGE_NAMES.get(name, name)
+            self.update_progress(text)
+            return False
+        if line.startswith("@@ERRO "):
+            self.last_error = line[7:]
+        elif line.startswith("@@FIM "):
+            self.sb_used = line[6:].strip()
+        m = re.search(r"\s(\d{1,3})%\s", " " + line + " ")
+        if m and self.stage_list and self.stage_list[self.stage_idx].startswith("profile:"):
+            self.pct = min(int(m.group(1)), 100)
+            self.update_progress(None)
+            return False
+        buf = self.log.get_buffer()
+        buf.insert(buf.get_end_iter(), line + "\n")
+        return False
+
+    def update_progress(self, text):
+        if text is not None:
+            self.stage_label.set_text(text)
+        n = max(len(self.stage_list), 1)
+        frac = (self.stage_idx + self.pct / 100.0) / n
+        self.bar.set_fraction(min(frac, 1.0))
+        self.bar.set_text("%d%%" % int(frac * 100))
+
+    def on_done(self, rc, err):
+        self.running = False
+        if self.conf_path and os.path.exists(self.conf_path):
+            os.remove(self.conf_path)
+        self.go(self.P_DONE)
+        if rc == 0:
+            self.bar.set_fraction(1.0)
+            mode = self.s["mode"]
+            extra = ""
+            if mode == "amd64":
+                extra = ("\n\nBoot: escolha este disco no menu de boot do computador (BIOS legacy ou UEFI)."
+                         + ("\nSecure Boot: shim e GRUB assinados pelo Debian (se o firmware recusar, desligue o Secure Boot)."
+                            if self.sb_used == "1" else
+                            "\nEm UEFI, o Secure Boot precisa estar DESLIGADO (o GRUB instalado não é assinado)."))
+            elif mode:
+                extra = "\n\nBoot: escolha este disco na BIOS, em modo Legacy/CSM."
+            self.done_label.set_text("Instalação concluída.\n\nRemova a mídia de instalação e reinicie." + extra)
+            self.reboot_btn.show()
+        else:
+            self.done_label.set_text("A instalação parou.\n\n%s\n\nSe ela já tinha passado da formatação da partição "
+                                     "“dados”, abra o instalador de novo: ele oferece continuar de onde parou."
+                                     % (self.last_error or err or "Veja os detalhes no registro."))
+            self.reboot_btn.hide()
+        self.next.set_label("Fechar")
+        self.next.set_visible(True)
+        self.next.set_sensitive(True)
+        self.back.set_visible(False)
+        return False
+
+
+def main():
+    if not os.path.isfile(ENGINE):
+        d = Gtk.MessageDialog(message_type=Gtk.MessageType.ERROR, buttons=Gtk.ButtonsType.OK,
+                              text="Não achei o memy-engine (%s)." % ENGINE)
+        d.run()
+        return 1
+    win = Installer()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    win.resume_box.hide()
+    win.go(0)
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

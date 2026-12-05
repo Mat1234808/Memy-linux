@@ -1,0 +1,8 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
+# Abre o instalador com a automontagem desligada (o desktop montaria sozinho as partições novas).
+sudo systemctl mask --runtime --now udisks2.service >/dev/null 2>&1
+sudo memy-install
+echo
+read -r -p "Pressione Enter para fechar... " _

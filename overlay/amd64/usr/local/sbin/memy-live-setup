@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 Memy Linux contributors
+# Prepara a sessão live (roda só quando o sistema foi iniciado pela ISO, ver memy-live-setup.service):
+# sudo sem senha para o usuário e o ícone "Instalar o Memy Linux" na área de trabalho.
+U="$(cat /etc/memy/user 2>/dev/null || echo user)"
+if id -u "$U" >/dev/null 2>&1; then
+    printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$U" > /etc/sudoers.d/90-memy-live
+    chmod 440 /etc/sudoers.d/90-memy-live
+    H="$(getent passwd "$U" | cut -d: -f6)"
+    mkdir -p "$H/Desktop"
+    cp /usr/share/applications/memy-install.desktop "$H/Desktop/memy-install.desktop"
+    chmod +x "$H/Desktop/memy-install.desktop"
+    chown -R "$U:$U" "$H/Desktop"
+fi
+exit 0
