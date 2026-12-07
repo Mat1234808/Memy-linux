@@ -3,12 +3,16 @@
 # Copyright (C) 2026 Memy Linux contributors
 # build-iso.sh — monta a ISO instalável do Memy Linux (BIOS, e UEFI se houver as ferramentas).
 #
+# Normalmente você roda ./build.sh (o ponto de entrada); este script só monta a ISO.
+#
 # Uso:   sudo ./build-iso.sh [saida.iso]
 # Antes: sudo ./build-profile.sh amd64 ; ... i686 ; ... retro   (gera build/rootfs-*)
 #
 # A ISO contém:
-#   - um ambiente de instalação (Debian 13 amd64 minimalista + live-boot) que roda o memy-install;
-#   - os rootfs dos perfis, cada um em um squashfs (memy/amd64.squashfs etc.);
+#   - o live (perfil amd64, memy/live/) com o instalador gráfico, e o instalador de texto (ambiente
+#     Debian 13 amd64 mínimo + live-boot, memy/installer/);
+#   - o instalador de 32 bits: o perfil retro iniciado em modo texto (memy/live32/);
+#   - o perfil i686 em memy/i686.squashfs (xz, para o kernel 3.16 ler);
 #   - boot.img.gz: a partição /boot já pronta (extlinux + kernels + seletor de CPU).
 #
 # Dependências (Debian 13):
@@ -16,7 +20,7 @@
 #       gcc binutils e2fsprogs gzip   (UEFI, opcional: grub-efi-amd64-bin mtools dosfstools)
 #
 # Variáveis:
-#   BUILD_DIR            onde estão os rootfs (padrão ./build)
+#   BUILD_DIR            onde estão os rootfs (padrão ./build.sh)
 #   FAST=1               compressão rápida (ISO maior; bom para testes)
 #   REBUILD_INSTALLER=1  refaz o ambiente de instalação mesmo que já exista
 #   MEMY_VERSION         texto da versão (padrão: data de hoje)

@@ -3,16 +3,18 @@
 # Copyright (C) 2026 Memy Linux contributors
 # build-profile.sh — monta o sistema de arquivos (rootfs) de UM perfil com debootstrap.
 #
+# Normalmente você roda ./build.sh (o ponto de entrada); este script constrói UM perfil.
+#
 # Uso:   sudo ./build-profile.sh <amd64|i686|retro>
 # Saída: build/rootfs-<perfil>/
 #
 # Variáveis opcionais:
 #   FORCE=1 (padrão)  apaga e refaz um rootfs que já existe
 #   FORCE=0           aborta se o rootfs já existir
-#   MEMY_USER=user   nome do usuário (o ethereum-hw-profile espera "user" para o autologin)
-#   MEMY_PASS=memy   senha do usuário (TROQUE depois do primeiro boot)
+#   MEMY_USER=user   nome do usuário de fábrica (o instalador pode renomear: /etc/memy/user guarda o nome)
+#   MEMY_PASS=memy   senha de fábrica (o instalador da ISO a troca; em make-disk.sh ela continua valendo)
 #   MEMY_TZ=America/Sao_Paulo   MEMY_LOCALE=pt_BR.UTF-8   MEMY_KBD=br
-#   BUILD_DIR=...    onde guardar os rootfs (padrão: ./build)
+#   BUILD_DIR=...    onde guardar os rootfs (padrão: ./build.sh)
 #
 # Pacotes que não existirem na release são pulados e listados em
 # build/missing-<perfil>.txt (as listas não foram validadas contra os repositórios).
